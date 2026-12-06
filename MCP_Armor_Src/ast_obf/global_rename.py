@@ -240,8 +240,11 @@ class _ModuleInfo(object):
         self.keyword_names = set()
         self.protected = set(NETEASE_RESERVED_NAMES)
         self.dynamic_module = False
+        self.globals_escape = False
+        self.reflective_owners = set()
         self.dynamic_members = False
         self.import_from = []
+        self.module_imports = {}
         self.import_modules = {}
         self.class_bindings = set()
         self.known_instances = set()
@@ -260,6 +263,8 @@ class _ProjectCollector(ast.NodeVisitor):
             binding = alias.asname or alias.name.split('.')[0]
             target = alias.name if alias.asname else alias.name.split('.')[0]
             self.info.import_modules[binding] = target
+            if not self.function_depth and not self.class_stack:
+                self.info.module_imports[binding] = target
             # ``import package.child`` binds ``package`` whereas adding an
             # alias would bind ``package.child``.  Keep that uncommon form
             # unchanged rather than silently changing its runtime object.
@@ -350,12 +355,19 @@ class _ProjectCollector(ast.NodeVisitor):
         for keyword_node in getattr(node, 'keywords', ()) or ():
             if getattr(keyword_node, 'arg', None):
                 self.info.keyword_names.add(keyword_node.arg)
+        # A callee receiving the module dictionary can use arbitrary keys.
+        arguments = node.args + [kw.value for kw in node.keywords]
+        if any(isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name)
+               and arg.func.id == 'globals' for arg in arguments):
+            self.info.globals_escape = True
         if tail in DYNAMIC_SCOPE_NAMES:
             if tail in ('globals', 'eval', 'exec', 'execfile', 'compile'):
                 self.info.dynamic_module = True
             if tail in ('vars',):
                 self.info.dynamic_members = True
         if tail in REFLECTION_NAMES and len(node.args) > 1:
+            if isinstance(node.args[0], ast.Name):
+                self.info.reflective_owners.add(node.args[0].id)
             value = _string_value(node.args[1])
             if value:
                 self.info.strings.add(value)
@@ -596,6 +608,16 @@ def build_global_rename_project(root, excluded_paths=None, allowed_paths=None):
     # still use the per-module map below.
     dynamic_attribute_names = set()
     for info in list(project.infos.values()):
+        for owner in info.reflective_owners:
+            targets = [info.import_modules.get(owner)]
+            targets.extend('.'.join(filter(None, (parent, name)))
+                           for parent, name, binding in info.import_from
+                           if binding == owner)
+            for target in targets:
+                provider = project.module_info(target)
+                if provider is not None:
+                    cross_boundary.update((provider.module, name) for name in
+                                          provider.globals.intersection(info.strings))
         for owner, attr in info.attribute_rows:
             if not _owner_is_known(info, owner, project):
                 dynamic_attribute_names.add(attr)
@@ -632,7 +654,7 @@ def build_global_rename_project(root, excluded_paths=None, allowed_paths=None):
     for module in sorted(project.modules):
         info = project.modules[module]
         mapping = {}
-        if not info.excluded:
+        if not info.excluded and not info.globals_escape:
             for name in sorted(info.globals):
                 # A module using eval/globals can still hide statically
                 # traceable private dunders.  Ordinary globals remain stable
@@ -681,6 +703,7 @@ def build_global_rename_project(root, excluded_paths=None, allowed_paths=None):
 
 class _LocalBindingCollector(ast.NodeVisitor):
     def __init__(self):
+        self.imports = {}
         self.bindings = set()
         self.used = set()
         self.globals = set()
@@ -714,6 +737,7 @@ class _LocalBindingCollector(ast.NodeVisitor):
     def visit_Import(self, node):
         for alias in node.names:
             binding = alias.asname or alias.name.split('.')[0]
+            self.imports[binding] = alias.name if alias.asname else binding
             self.bindings.add(binding)
             if not alias.asname and '.' in alias.name:
                 self.protected.add(binding)
@@ -789,6 +813,7 @@ class GlobalRenameTransformer(ast.NodeTransformer):
     def __init__(self, plan):
         self.plan = plan
         self.scope_maps = []
+        self.import_scopes = [plan.info.module_imports]
         self.class_body = False
 
     def _resolve_name(self, name):
@@ -806,8 +831,13 @@ class GlobalRenameTransformer(ast.NodeTransformer):
             collector.visit(statement)
         args = set(_argument_names(node.args))
         collector.bindings.update(args)
+        local_names = collector.bindings - collector.globals - collector.nonlocals
+        imports = dict((name, collector.imports.get(name)) for name in local_names)
+        imports.update((name, self.plan.info.module_imports.get(name))
+                       for name in collector.globals)
+        mapping = dict((name, name) for name in local_names)
         if collector.dynamic:
-            return {}
+            return mapping, imports
         protected = (collector.globals | collector.nonlocals |
                      collector.protected |
                      collector.strings | NETEASE_RESERVED_NAMES)
@@ -826,7 +856,6 @@ class GlobalRenameTransformer(ast.NodeTransformer):
                 set(self.plan.member_map.values()))
         for enclosing in self.scope_maps:
             used.update(enclosing.values())
-        mapping = {}
         index = 0
         for name in sorted(collector.bindings):
             if name in protected or _is_netease_reserved(name):
@@ -839,7 +868,7 @@ class GlobalRenameTransformer(ast.NodeTransformer):
                     break
             used.add(candidate)
             mapping[name] = candidate
-        return mapping
+        return mapping, imports
 
     def _visit_arguments(self, args, mapping):
         for arg in list(getattr(args, 'args', ()) or ()) + list(
@@ -871,13 +900,15 @@ class GlobalRenameTransformer(ast.NodeTransformer):
         if hasattr(node.args, 'kw_defaults'):
             node.args.kw_defaults = [self.visit(item) if item is not None else None
                                      for item in node.args.kw_defaults]
-        mapping = self._local_map(node, protected_function)
+        mapping, imports = self._local_map(node, protected_function)
         self._visit_arguments(node.args, mapping)
+        self.import_scopes.append(imports)
         self.scope_maps.append(mapping)
         previous_class_body = self.class_body
         self.class_body = False
         node.body = [self.visit(item) for item in node.body]
         self.class_body = previous_class_body
+        self.import_scopes.pop()
         self.scope_maps.pop()
         return node
 
@@ -889,11 +920,13 @@ class GlobalRenameTransformer(ast.NodeTransformer):
         holder = type('LambdaHolder', (object,), {})()
         holder.args = node.args
         holder.body = [ast.Expr(value=node.body)]
-        mapping = self._local_map(holder, False)
+        mapping, imports = self._local_map(holder, False)
         node.args.defaults = [self.visit(item) for item in node.args.defaults]
         self._visit_arguments(node.args, mapping)
+        self.import_scopes.append(imports)
         self.scope_maps.append(mapping)
         node.body = self.visit(node.body)
+        self.import_scopes.pop()
         self.scope_maps.pop()
         return node
 
@@ -985,12 +1018,15 @@ class GlobalRenameTransformer(ast.NodeTransformer):
         original_attr = node.attr
         target = None
         if isinstance(original_owner, ast.Name):
-            target = self.plan.info.import_modules.get(original_owner.id)
+            for scope in reversed(self.import_scopes):
+                if original_owner.id in scope:
+                    target = scope[original_owner.id]
+                    break
         node.value = self.visit(node.value)
         if target:
             node.attr = self.plan.project.globals_for(
                 target).get(original_attr, original_attr)
-        if node.attr == original_attr:
+        else:
             node.attr = self.plan.member_map.get(original_attr, original_attr)
         return node
 
