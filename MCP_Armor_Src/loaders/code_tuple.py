@@ -9,11 +9,11 @@ import random
 import sys
 import types
 
-from MCP_Armor_Src.bytecode_obf.decoys import (
+from MCP_Armor_Src.bytecode_obf.DecoyTransfer.decoys import (
     make_fake_const,
 )
 
-from MCP_Armor_Src.bytecode_obf.instructions import (
+from MCP_Armor_Src.bytecode_obf.InstructionTransfer.instructions import (
     read_oparg,
 )
 

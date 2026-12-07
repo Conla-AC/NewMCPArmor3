@@ -10,3 +10,7 @@ build/*
 Pack_*/
 dist/
 *.log
+
+# Release runtime pack and offline pack builder
+!build/prepare_runtime_pack.py
+!runtimes/**/*.zip

@@ -1,0 +1,1 @@
+{"command": ["C:\\Python27_64\\python.exe", "D:\\MCPArmor_plus\\examples\\ast_furious\\audit.py", "D:\\MCPArmor_plus\\examples\\ast_furious\\after.py"], "exit": 0, "stdout": "{\"forbidden_dynamic_execution\": [], \"ast_nodes\": 13441, \"dynamic_standard_library_imports\": 8}\r\n", "stderr": ""}

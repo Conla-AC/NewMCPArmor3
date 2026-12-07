@@ -9,10 +9,10 @@ entry point only.
 ```text
 main -> cli -> hwid
              `-> pipeline
-                 |-> ast_obf/analysis + predicates
+                 |-> ast_obf/analysis + FlowTransfer/predicates
                  |-> ast_obf/VM
                  |-> bytecode_obf
-                 |-> opcode_rep_netease
+                 |-> opcodes
                  `-> loaders
 
 ast_obf ---------> utils
@@ -55,7 +55,7 @@ interpreter path.
 `ast_obf/analysis.py` scans the complete folder before file transforms. It
 builds conservative same-module call groups, marks callback/reflection/import
 escapes, assigns hot-path and size budgets, and annotates reparsed AST nodes.
-`ast_obf/predicates.py` may change signatures only for closed private groups;
+`ast_obf/FlowTransfer/predicates.py` may change signatures only for closed private groups;
 the definition and every resolved call site receive the same hidden predicate.
 Unknown, reflected, decorated, nested, public and NetEase hot entry points keep
 their original signatures.
@@ -82,7 +82,7 @@ before dispatch. Optional exception traps run only after a failed check. Hot
 callbacks have a zero VM/reference budget, and large functions receive a
 reduced selection budget to contain frame cost.
 
-`ast_obf/references.py` runs before the VM and rewrites selected attribute and
+`ast_obf/ReferenceTransfer/references.py` runs before the VM and rewrites selected attribute and
 method reads through polymorphic encrypted resolvers. Each module mixes XOR,
 additive, and rolling encodings with randomized signatures, seals, argument
 order, cache flow, and row direction. This keeps API names out of VM name
@@ -113,3 +113,12 @@ the separate `experimental_anti_debug` option. They are also disabled by
 default because embedded Python runtimes may expose nonstandard tracing state.
 Both layers run only during payload hydration and install no callback or Tick
 hook.\n
+
+## Feature directory layout
+
+See `ast_obf/README.md` for the StringTransfer, ConstantTransfer, FlowTransfer,
+RenameTransfer, FunctionTransfer and ReferenceTransfer packages.
+`ast_obf/pipeline.py` coordinates transforms; `ast_obf/emitter.py` owns source
+rendering. Existing flat module import paths are migrated, not duplicated.
+
+Opcode maps are data-only: opcodes/netease.py and opcodes/package.py, independent of the NetEase fuser. Bytecode implementation ownership is documented in bytecode_obf/README.md.

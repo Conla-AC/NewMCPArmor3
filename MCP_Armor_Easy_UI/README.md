@@ -63,3 +63,82 @@ python tests\\run_easy_ui_profile_obfuscation.py
 `isFree: false`（或缺失）继续执行 HWID 表和到期时间检查。CLI、Full UI、
 Easy UI 使用同一套策略。Nuitka 发布目录会自动复制 `i.txt`，无需重新编译即可
 更新策略。\n
+
+## 后端构建性能
+
+Easy UI 自动使用优化后的 `MCP_Armor_Src`，不需要额外开关，也不会降低混淆档位。
+AST 阶段保留签名、文档字符串和编译校验，仅合并重复的位置修复遍历；
+旧版 payload 编码合并多次扫描，保持存储字节和解码器格式不变。
+后续 UI 功能只同步此目录，`MCP_Armor_UI` 不在维护范围内。
+
+仓库根目录提供可重复的目标 worker 基准：80 文件、960 函数、原生模式、
+AST/字节码中档、固定随机种子。
+
+```text
+python tests/benchmark_obfuscation.py --python27 C:/Python27_64/python.exe --files 80 --runs 3
+```
+
+使用 `--root BASELINE_CHECKOUT` 可在同一机器对比原版工作副本。
+结果是合成样本测量，不代表真实插件的固定提速比例；此基准不含 UI 启动、
+授权检查、控制端审计和部署。应使用真实项目和实际档位再次验收。
+
+## AST 目录维护
+
+AST 实现已按 StringTransfer、ConstantTransfer、FlowTransfer、RenameTransfer、FunctionTransfer、ReferenceTransfer 分类；VM 保持独立。此调整不改变界面开关或配置字段。开发导航见 MCP_Armor_Src/ast_obf/README.md。
+
+## 新增 AST 与 opcode 设置
+
+混淆设置提供 AST 预设（fast/balanced/strong/furious、mix-01 至 mix-81）、语义等价替换、死代码投射和加密引用读写；可调比例与节点预算。AST 关闭时这些功能和 VM 均关闭。猛烈档需手动启用。
+
+其他设置提供 .opmcp 文件选择；默认网易 opcode 替换。空路径使用内置网易 V1，原生模式使用 STD 包。选包时自动识别目标并校验；保存、加载配置会保留 opcode_file。
+
+## 字节码猛烈强化与统一 VM
+
+混淆设置新增独立字节码预设和所有 bc_* 密度/预算项、自定义水印及额外 emoji。默认包含12个 emoji。非法 opcode 仅在无条件跳过区域，实验档需目标引擎验证。
+
+AST VM 合并为一个开关，旧 VM-IR/扩展配置兼容迁移。新增共享密文字符串表开关，集中字符串和引用密文记录；不引入动态执行。
+
+## Bytecode V2
+
+Hardening settings now expose sequences, encoded_constants, local_edges, audit, randomize_build, analysis_cache, sequence_limit, template_repeat, edge_limit and build_nonce. New phases share one per-function growth budget. Build nonce 0 selects a new nonce; a nonzero value replays that hardening layout with the same seed. See MCP_Armor_Src/bytecode_obf/SequenceTransfer/README.md for boundaries.
+
+
+## 内置构建运行时
+
+默认 `runtime_mode: bundled`，随包自带 Windows x64 CPython 2.7.18 和 3.8.10。
+QLearn 只需选择目标版本，无需安装 Python、联网下载或填写解释器路径。
+必须保留发行包的 `runtimes` 目录；缺失或校验失败会明确报错，不自动切换系统 Python。
+旧的 `python27` / `python38` 路径仍可保存，但仅在 `runtime_mode: external` 时生效。
+外部路径默认隐藏；默认目标仍为 2.7.18。
+# Symbol outline workspace
+
+After choosing or dropping a file/folder, the centre drop hint becomes a read-only
+symbol outline. Select a file in the left tree to preview that file; the build
+input remains unchanged. The top-right selector switches between:
+
+- `py`: Python-style class/function signatures and `name = ...` variable entries.
+- `pysee`: display-only pseudo-syntax such as `public func c7(a):` and `int d`.
+
+Only declarations are shown: no function bodies, docstrings, literal values or
+default-value expressions. Local variables and methods are nested by scope.
+Types are hints inferred from annotations or simple literals, not a type checker;
+`public` is presentation syntax, not an inferred Python access modifier.
+
+Preview tokenizes source without importing/executing it, including Python 2 print
+and tuple-argument syntax. Bytecode inputs are not executed or decompiled. Reads
+run in a background worker, mode changes reuse the parsed outline, and stale
+results cannot overwrite a newly selected file. Folder previews cap at 80 files,
+1 MiB per file and 4000 symbols; choose an individual file for a focused outline.
+
+# Dialog repair
+
+Restored the damaged Chinese VM/bytecode labels and opcode-package hint.
+All bytecode switches have display labels; unknown future switches fall back
+to a readable key instead of aborting the settings dialog before its buttons
+are created. Footer actions wrap at narrow widths and remain outside the
+scrolling options area.
+
+The final confirmation `Start!` button is green when enabled, blue on hover,
+orange while pressed and grey when disabled. Both source-backup and config-review
+checkboxes are still required. These changes affect EasyUI only.
+

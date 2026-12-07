@@ -17,7 +17,9 @@ from MCP_Armor_Src.ast_obf.VM.vm import (
     collect_source_vm_global_names,
     virtualize_source_functions,
 )
-from MCP_Armor_Src.ast_obf.structure import render_source_tree
+from MCP_Armor_Src.ast_obf.emitter import (
+    render_source_tree,
+)
 from MCP_Armor_Src.loaders.crypto_runtime import CRYPTO_RUNTIME_SOURCE
 from MCP_Armor_Src.utils.encoding import random_ident
 

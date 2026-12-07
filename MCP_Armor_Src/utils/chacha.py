@@ -5,7 +5,9 @@ import sys
 
 # ChaCha8 常量
 WQSWORD_CHACHA_KEY = "1234567890123456" + "\xa4\xcd\xf7\x6b\xf2\xde\x21\xf2\x51\x77\xfe\xee\x02\xd4\x84\xe6"
-WQSWORD_CHACHA_TAIL = "\\x00\\x00\\x00\\x00163 NetEase\\n"
+# Native _chacha initializes with four zero bytes + ASCII "163 NetEase" + LF.
+# Literal backslash escapes here encrypt with a different 16-byte state.
+WQSWORD_CHACHA_TAIL = b"\x00\x00\x00\x00163 NetEase\n"
 WQSWORD_CHACHA_SIGMA = "expand 32-byte k"
 
 

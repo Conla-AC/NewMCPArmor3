@@ -1,0 +1,37 @@
+{
+  "seed": 20261206, 
+  "ast_preset": "furious", 
+  "bytecode": false, 
+  "advanced": {
+    "reference_writes": true, 
+    "dead_code_width": 8, 
+    "semantic_ratio": 100, 
+    "dead_code_budget": 8192, 
+    "dead_code_blocks": 8, 
+    "reference_variants": 3, 
+    "dead_code": true, 
+    "reference_limit": 512, 
+    "semantic_limit": 512, 
+    "semantic_replace": true
+  }, 
+  "runtime": "Python 2.7", 
+  "vm_ratio_requested": 85, 
+  "argv": [
+    "D:\\MCPArmor_plus\\examples\\ast_furious\\before.py", 
+    "-o", 
+    "D:\\MCPArmor_plus\\examples\\ast_furious\\after.py", 
+    "--preset", 
+    "none", 
+    "--ast-preset", 
+    "furious", 
+    "--resource-profile", 
+    "unlimited", 
+    "--no-bytecode-obf", 
+    "--no-opcode-replacement", 
+    "--opcode-runtime", 
+    "std", 
+    "--header-mode", 
+    "comment", 
+    "--no-static-check"
+  ]
+}

@@ -1,0 +1,3 @@
+[MCP_PROGRESS] {"path": "before.py", "state": "start", "total": 1, "index": 1}
+[MCP_PROGRESS] {"path": "before.py", "state": "done", "total": 1, "index": 1}
+obfuscated

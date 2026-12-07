@@ -12,28 +12,34 @@ import copy
 import tempfile
 from MCP_Armor_Src.utils.progress import run_file_with_progress
 
-from MCP_Armor_Src.ast_obf.control_flow import (
+from MCP_Armor_Src.ast_obf.pipeline import (
     compile_source,
     make_source_only_output,
 )
 
 from MCP_Armor_Src.ast_obf.analysis import analyze_source, analyze_source_project
-from MCP_Armor_Src.ast_obf.global_rename import build_global_rename_project
-from MCP_Armor_Src.ast_obf.module_rename import (
+from MCP_Armor_Src.ast_obf.RenameTransfer.global_rename import (
+    build_global_rename_project,
+)
+from MCP_Armor_Src.ast_obf.RenameTransfer.module_rename import (
     ModuleLinkError,
     audit_module_links,
     build_module_rename_project,
     rewrite_module_source,
 )
-from MCP_Armor_Src.ast_obf.function_split import split_project_functions
-from MCP_Armor_Src.ast_obf.structure import render_source_tree
+from MCP_Armor_Src.ast_obf.FunctionTransfer.function_split import (
+    split_project_functions,
+)
+from MCP_Armor_Src.ast_obf.emitter import (
+    render_source_tree,
+)
 
-from MCP_Armor_Src.bytecode_obf.code_objects import (
+from MCP_Armor_Src.bytecode_obf.CodeTransfer.code_objects import (
     build_lazy_function_capsules,
     obfuscate_code_with_options,
 )
 
-from MCP_Armor_Src.opcode_rep_netease.opcode_maps import (
+from MCP_Armor_Src.opcodes.mapping import (
     build_per_code_runtime_opcode_layer,
     build_runtime_opcode_layer,
     invert_opcode_map,
@@ -462,6 +468,14 @@ def apply_resource_budget(options, source_size):
 
 
 def obfuscate_file(src, dst, opts, rel=None):
+    if getattr(opts,'target_python','2.7.18')=='3.8.x':
+        if target_worker_required(opts):
+            run_target_job('file',src,dst,opts,rel=rel)
+        else:
+            from MCP_Armor_Src.backends.py38.pipeline import obfuscate_file as obfuscate_py38
+            obfuscate_py38(src,dst,opts,rel)
+        return
+    hardening_reports = []
     source_data = read_file(src)
     reserve_source_identifiers(source_data)
     opts = apply_resource_budget(opts, os.path.getsize(src))
@@ -473,7 +487,7 @@ def obfuscate_file(src, dst, opts, rel=None):
     if (getattr(opts, 'source_global_rename', False) and
             not getattr(opts, 'source_project_analyses', None)):
         prepare_single_global_rename(src, opts)
-    if (target_worker_required() and
+    if (target_worker_required(opts) and
             (getattr(opts, 'emit_pyc', False) or
              getattr(opts, 'source_global_rename', False) or
              getattr(opts, 'source_module_rename', False))):
@@ -604,6 +618,9 @@ def obfuscate_file(src, dst, opts, rel=None):
         if loader_mode == 'netease-func':
             loader_mode = 'function'
         runtime_opcode_layer = False
+    advanced = getattr(opts, 'ast_advanced', {})
+    if preserve_inner_code or (rel and opcode_excluded(rel, opts.ast_exclude)):
+        advanced = {}
     if source_only:
         source_output = make_source_only_output(src, opts, source_linearize_calls, source_schedule, source_dead_flow, control_flow_flatten,
                                                                      source_string_split, source_string_xor, source_constant_pool,
@@ -618,7 +635,8 @@ def obfuscate_file(src, dst, opts, rel=None):
                                                                       source_reference_obf,
                                                                       source_analysis,
                                                                       source_flow_hardening,
-                                                                      source_internal_predicates)
+                                                                      source_internal_predicates,
+                                                                      ast_advanced=advanced, source_vm_profile=getattr(opts,'source_vm_profile',None))
         if getattr(opts, 'anti_debug', False):
             source_output = make_source_loader(source_output, opts)
         write_obfuscated_artifact(
@@ -631,7 +649,7 @@ def obfuscate_file(src, dst, opts, rel=None):
         # CPython bytecode and marshal streams are runtime-version specific.
         # Keep orchestration on Python 3.13, but execute this narrow target
         # phase inside the isolated Python 2.7 worker used by NetEase output.
-        if target_worker_required():
+        if target_worker_required(opts):
             run_target_job('file', src, dst, opts, rel=rel)
             return
         code = compile_source(src, opts.filename_mode, control_flow_flatten, opts.control_flow_max_blocks,
@@ -688,7 +706,8 @@ def obfuscate_file(src, dst, opts, rel=None):
                                source_string_hash_limit=getattr(
                                    opts, 'source_string_hash_limit', 128),
                                source_string_hash_exclude=getattr(
-                                   opts, 'source_string_hash_exclude', []))
+                                   opts, 'source_string_hash_exclude', []),
+                               ast_advanced=advanced, source_vm_profile=getattr(opts,'source_vm_profile',None))
         lazy_capsules = None
         if opts.lazy_function_capsules and not preserve_inner_code:
             manager_name = random_ident('lazy_manager')
@@ -704,14 +723,16 @@ def obfuscate_file(src, dst, opts, rel=None):
                 }
         if not preserve_inner_code:
             code = obfuscate_code_with_options(code, opts)
+            hardening_reports.extend(getattr(opts, 'bytecode_hardening_report', []))
         if lazy_capsules:
             for lazy_entry in lazy_capsules['entries']:
                 # These objects were detached before the recursive module pass,
                 # so apply the same function-depth transforms independently.
                 lazy_entry['code'] = obfuscate_code_with_options(
                     lazy_entry['code'], opts, 1)
+                hardening_reports.extend(getattr(opts, 'bytecode_hardening_report', []))
         if loader_mode == 'netease-func':
-            mcs_map = load_mcs_opcode_map(opts.mcs_opmap_version)
+            mcs_map = load_mcs_opcode_map(opts.mcs_opmap_version, getattr(opts, 'opcode_document', None))
             lazy_stored_to_std = invert_opcode_map(mcs_map)
             if lazy_capsules:
                 for lazy_entry in lazy_capsules['entries']:
@@ -722,10 +743,12 @@ def obfuscate_file(src, dst, opts, rel=None):
             if runtime_opcode_layer:
                 if opts.per_code_runtime_opcode:
                     code, runtime_opcode_table = build_per_code_runtime_opcode_layer(
-                        code, opts.mcs_opmap_version, opts.opcode_runtime)
+                        code, opts.mcs_opmap_version, opts.opcode_runtime,
+                        getattr(opts, 'opcode_document', None))
                 else:
                     code, runtime_opcode_table = build_runtime_opcode_layer(
-                        code, opts.mcs_opmap_version, opts.opcode_runtime)
+                        code, opts.mcs_opmap_version, opts.opcode_runtime,
+                        getattr(opts, 'opcode_document', None))
                 if opts.opcode_runtime == 'mcs':
                     target_to_std = invert_opcode_map(mcs_map)
                 else:
@@ -751,6 +774,8 @@ def obfuscate_file(src, dst, opts, rel=None):
     loader = obfuscate_reserved_generated_identifiers(loader)
     write_obfuscated_artifact(
         dst, add_mcp_shiled_header(loader, opts.header_mode, opts.output_date), opts)
+    from MCP_Armor_Src.bytecode_obf.SemanticIR.reporting import write_report
+    write_report(dst, src, '2.7.18', opts, hardening_reports)
 
 
 def should_include(rel, includes, excludes):
@@ -1042,8 +1067,9 @@ def process_folder(src_root, dst_root, args, opts):
         opts.force_bootstrap_obfuscation = bool(
             getattr(args, 'obfuscate_modmain', False) or
             getattr(args, 'obfuscate_init', False))
-    if (opts is not None and target_worker_required() and
-            (getattr(opts, 'emit_pyc', False) or
+    if (opts is not None and target_worker_required(opts) and
+            (getattr(opts,'target_python','2.7.18')=='3.8.x' or
+             getattr(opts, 'emit_pyc', False) or
              not getattr(opts, 'no_bytecode_obf', False) or
              getattr(opts, 'source_global_rename', False) or
              getattr(opts, 'source_module_rename', False))):
@@ -1125,6 +1151,9 @@ def process_folder(src_root, dst_root, args, opts):
     if getattr(opts, 'static_check', True):
         enforce_source_compliance(
             src_root, True, [dst_root] if dst_root != src_root else None)
+    if getattr(opts, 'bytecode_hardening', {}).get('randomize_build') and not hasattr(opts, '_hardening_build_nonce'):
+        from MCP_Armor_Src.bytecode_obf.hardening import new_build_nonce
+        opts._hardening_build_nonce = opts.bytecode_hardening.get('build_nonce') or new_build_nonce()
     includes = args.include or ['*.py']
     excludes = list(args.exclude or [])
     if not args.obfuscate_modmain and 'modMain.py' not in excludes and 'modmain.py' not in excludes:

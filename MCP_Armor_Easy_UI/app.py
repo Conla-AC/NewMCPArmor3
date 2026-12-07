@@ -25,6 +25,12 @@ from ctypes import wintypes
 from MCP_Armor_Src.utils.progress import parse_progress
 from MCP_Armor_Src.cli.config import read_config_file
 from .dialogs import ScrollDialog
+from .symbol_preview import load_outline, render_outline
+from MCP_Armor_Src.ast_obf.PresetUtils.dead_presets import DEAD_PRESET_NAMES as AST_DEAD_PRESETS
+from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import DEAD_PRESET_NAMES as BC_DEAD_PRESETS
+from .settings_state import apply_ast_preset, apply_bytecode_preset, migrate_vm_settings
+from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import PRESET_NAMES as BC_PRESET_NAMES, BOUNDS as BC_BOUNDS, SWITCHES as BC_SWITCHES, DEFAULTS as BC_DEFAULTS
+from MCP_Armor_Src.ast_obf.PresetUtils.registry import PRESET_NAMES, DEFAULTS as AST_ADVANCED_DEFAULTS, BOUNDS as AST_ADVANCED_BOUNDS
 from .settings_state import (AST_CHECKS, BYTE_CHECKS, ADVANCED_BYTE_CHECKS, VM_CHECKS,
                              AST_DEFAULTS, BYTE_DEFAULTS, default_settings, default_other, split_patterns)
 
@@ -258,6 +264,9 @@ class EasyApp(tk.Tk):
         self.last_run_output = ''
         self._file_progress = None
         self._log_views = []
+        self._outline_generation = 0
+        self._outline_document = None
+        self._outline_path = ''
         self._style()
         self.after(100, self._poll_events)
         self._show_splash()
@@ -268,11 +277,8 @@ class EasyApp(tk.Tk):
     @staticmethod
 
     def _find_python27():
-        candidates = (os.environ.get('MCPARMOR_PY27', ''), r'C:\Python27\python.exe',
-                      r'C:\Python27\pythonw.exe')
-        for path in candidates:
-            if path and os.path.isfile(path):
-                return path
+        # Paths from old profiles remain readable, but new profiles need no
+        # system interpreter. Private runtime selection belongs to the backend.
         return ''
 
     def _style(self):
@@ -289,6 +295,12 @@ class EasyApp(tk.Tk):
         style.configure('Tool.TButton', padding=(16, 10), font=('Segoe UI', 10, 'bold'), borderwidth=1)
         style.configure('Accent.TButton', background=BLUE, foreground=WHITE, padding=(16, 10), font=('Segoe UI', 10, 'bold'), borderwidth=1)
         style.map('Accent.TButton', background=[('active', BLUE_DARK)])
+        style.configure('Start.TButton', background='#15803d', foreground=WHITE,
+                        padding=(20, 10), font=('Segoe UI', 11, 'bold'), borderwidth=1)
+        style.map('Start.TButton',
+                  background=[('disabled', '#cbd5e1'), ('pressed', '!disabled', '#9a3412'),
+                              ('active', '!disabled', '#1d4ed8')],
+                  foreground=[('disabled', '#64748b'), ('!disabled', WHITE)])
         style.configure('TLabelframe', background=WHITE, bordercolor=BORDER)
         style.configure('TLabelframe.Label', background=WHITE, foreground=TEXT, font=('Segoe UI', 10, 'bold'))
 
@@ -399,11 +411,68 @@ class EasyApp(tk.Tk):
         self.drop.pack(fill='both', expand=True, padx=8, pady=8)
         self.drop_title_var = tk.StringVar(value=self._t('drop_title'))
         self.drop_hint_var = tk.StringVar(value=self._t('drop_hint'))
-        tk.Label(self.drop, textvariable=self.drop_title_var, bg=WHITE, fg=BLUE,
+        self.drop_placeholder = tk.Frame(self.drop,bg=WHITE)
+        self.drop_placeholder.pack(fill='both',expand=True)
+        tk.Label(self.drop_placeholder, textvariable=self.drop_title_var, bg=WHITE, fg=BLUE,
                  font=('Microsoft YaHei UI', 22, 'bold')).pack(expand=True, pady=(65, 4))
-        tk.Label(self.drop, textvariable=self.drop_hint_var, bg=WHITE, fg=MUTED,
+        tk.Label(self.drop_placeholder, textvariable=self.drop_hint_var, bg=WHITE, fg=MUTED,
                  font=('Microsoft YaHei UI', 10)).pack(pady=(0, 65))
         self.drop.bind('<Button-1>', lambda _e: self.open_input())
+        self.drop_placeholder.bind('<Button-1>',lambda _e:self.open_input())
+        for child in self.drop_placeholder.winfo_children():child.bind('<Button-1>',lambda _e:self.open_input())
+        self.outline_panel = tk.Frame(self.drop,bg=WHITE)
+        toolbar = tk.Frame(self.outline_panel,bg=PANEL)
+        toolbar.pack(fill='x')
+        self.outline_title = tk.StringVar(value='')
+        tk.Label(toolbar,textvariable=self.outline_title,bg=PANEL,fg=TEXT,anchor='w').pack(side='left',fill='x',expand=True,padx=8,pady=8)
+        self.outline_mode = tk.StringVar(value='py')
+        self.outline_selector = ttk.Combobox(toolbar,textvariable=self.outline_mode,
+            values=('py','pysee'),state='readonly',width=8)
+        self.outline_selector.pack(side='right',padx=8,pady=6)
+        self.outline_selector.bind('<<ComboboxSelected>>',lambda _e:self._render_outline())
+        view = tk.Frame(self.outline_panel,bg=WHITE)
+        view.pack(fill='both',expand=True)
+        self.outline_text = tk.Text(view,wrap='none',font=('Consolas',11),bg=WHITE,
+            fg=TEXT,relief='flat',state='disabled',exportselection=False,takefocus=True)
+        vertical = ttk.Scrollbar(view,orient='vertical',command=self.outline_text.yview)
+        horizontal = ttk.Scrollbar(view,orient='horizontal',command=self.outline_text.xview)
+        self.outline_text.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set)
+        self.outline_text.grid(row=0,column=0,sticky='nsew',padx=(8,0),pady=(6,0))
+        vertical.grid(row=0,column=1,sticky='ns');horizontal.grid(row=1,column=0,sticky='ew')
+        view.rowconfigure(0,weight=1);view.columnconfigure(0,weight=1)
+        self.outline_text.tag_configure('comment',foreground=MUTED)
+        self.outline_text.tag_configure('keyword',foreground=BLUE_DARK)
+
+    def _show_outline(self,path,refresh=False):
+        if not hasattr(self,'outline_text'):return
+        if not refresh and path==self._outline_path and self._outline_document is not None:
+            self._render_outline();return
+        self._outline_path=path;self._outline_document=None
+        self._outline_generation+=1;generation=self._outline_generation
+        self.drop_placeholder.pack_forget();self.outline_panel.pack(fill='both',expand=True)
+        self.outline_title.set(os.path.basename(path) or path)
+        self._set_outline_text('# Loading symbols...\n')
+        def worker():
+            try:document=load_outline(path,cancelled=lambda:generation!=self._outline_generation)
+            except Exception:
+                document=dict(sections=[],notes=['Symbol preview unavailable.'],path=path)
+            self.events.put(('outline',generation,document))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def _set_outline_text(self,text):
+        self.outline_text.configure(state='normal')
+        try:
+            self.outline_text.delete('1.0','end');self.outline_text.insert('1.0',text)
+            for index,line in enumerate(text.splitlines(),1):
+                if line.lstrip().startswith('#'):self.outline_text.tag_add('comment','%d.0'%index,'%d.end'%index)
+                else:
+                    match=re.search(r'\b(public|async|def|func|class)\b',line)
+                    if match:self.outline_text.tag_add('keyword','%d.%d'%(index,match.start()),'%d.%d'%(index,match.end()))
+        finally:self.outline_text.configure(state='disabled')
+
+    def _render_outline(self):
+        if self._outline_document is not None:
+            self._set_outline_text(render_outline(self._outline_document,self.outline_mode.get()))
 
     def _enable_native_drop(self):
         """Enable Explorer file/folder drops without a third-party Tk DLL."""
@@ -456,8 +525,10 @@ class EasyApp(tk.Tk):
             # pointer, so register both the top-level and the centre target.
             install(self)
             if hasattr(self, 'drop'):
-                install(self.drop)
-                for child in self.drop.winfo_children(): install(child)
+                def install_children(widget):
+                    install(widget)
+                    for child in widget.winfo_children():install_children(child)
+                install_children(self.drop)
         except Exception:
             self.events.put(('log', traceback.format_exc()))
 
@@ -502,7 +573,9 @@ class EasyApp(tk.Tk):
         sel = self.tree.selection()
         if sel:
             values = self.tree.item(sel[0], 'values')
-            if values: self._set_status('Status: ' + values[0])
+            if values:
+                self._set_status('Status: ' + values[0])
+                self._show_outline(values[0])
 
     def _python_symbols(self, path):
         """Read top-level classes/functions for the ZKM-like file tree."""
@@ -550,6 +623,7 @@ class EasyApp(tk.Tk):
                 self._add_python_node(parent, child)
 
     def _refresh_tree(self, path):
+        self._show_outline(path,refresh=True)
         if not hasattr(self, 'tree'): return
         self.tree.delete(*self.tree.get_children())
         if os.path.isfile(path):
@@ -663,7 +737,7 @@ class EasyApp(tk.Tk):
         if isinstance(state, dict):
             settings = data.get('settings', data.get('easyui_settings', {}))
             other = data.get('other', data.get('easyui_other', {}))
-            self._merge_loaded_values(self.settings, settings)
+            self._merge_loaded_values(self.settings, migrate_vm_settings(settings))
             self._merge_loaded_values(self.other, other)
             input_path = state.get('input_path', self.input_path.get())
             output_path = state.get('output_path', self.output_path.get())
@@ -679,11 +753,15 @@ class EasyApp(tk.Tk):
             source = data.get('source', {}) or {}
             bytecode = data.get('bytecode', {}) or {}
             top = data
-            self._merge_loaded_values(self.settings, source)
+            preset_name = source.get('ast_preset', top.get('ast_preset', 'none'))
+            self.settings = apply_ast_preset(self.settings, preset_name)
+            self._merge_loaded_values(self.settings, migrate_vm_settings(source))
             self._merge_loaded_values(self.settings, bytecode)
+            self.settings=apply_bytecode_preset(self.settings,top.get('bytecode_preset','none'))
+            self._merge_loaded_values(self.settings,top)
             self._merge_loaded_values(self.other, basic)
             self._merge_loaded_values(self.other, top)
-            for key in ('loader_mode', 'loader_dialect', 'loader_vm',
+            for key in ('opcode_file', 'loader_mode', 'loader_dialect', 'loader_vm',
                         'code_tuple_payload', 'code_tuple_field_shuffle',
                         'code_tuple_fragments', 'code_tuple_provider_graph',
                         'code_field_descriptors', 'code_fused_restore',
@@ -700,7 +778,14 @@ class EasyApp(tk.Tk):
             language = self.language
             volume = top.get('resource_profile', self.volume_level)
             target = 'netease' if str(top.get('opcode_runtime', 'mcs')).lower() == 'mcs' else 'native'
+            runtime=data.get('runtime',{}) or {}
+            self.other['target_python']=top.get('target_python',runtime.get('target_python','2.7.18'))
+            self.other['python38']=top.get('python38',runtime.get('python38',''))
+            self.other['runtime_mode']=top.get('runtime_mode',runtime.get('runtime_mode','bundled'))
             python27 = top.get('python27', (data.get('runtime', {}) or {}).get('python27', self.python27_path.get()))
+        from MCP_Armor_Src.compat.targets import normalize_target
+        self.other['target_python']=normalize_target(self.other.get('target_python','2.7.18'))
+        if self.other['target_python']=='3.8.x':target='native'
         self.input_path.set(str(input_path or ''))
         self.output_path.set(str(output_path or ''))
         self.python27_path.set(str(python27 or ''))
@@ -787,6 +872,14 @@ class EasyApp(tk.Tk):
         win.field(win.body, 'bytecode_level', label('Bytecode protection', '字节码保护'), names[original['bytecode_level']], tuple(names[k] for k in ('low', 'medium', 'high')))
         ttk.Label(win.body, text=label('AST options', 'AST 选项'), font=('Segoe UI', 11, 'bold')).pack(anchor='w', pady=(10, 0))
         win.checks(win.body, AST_CHECKS, original, label)
+        preset_box = ttk.LabelFrame(win.body, text=label('AST presets / semantic and dead-code budgets', 'AST \u9884\u8bbe / \u8bed\u4e49\u4e0e\u6b7b\u4ee3\u7801\u9884\u7b97'), padding=8)
+        preset_box.pack(fill='x', pady=8)
+        win.field(preset_box, 'ast_preset', label('Preset (81 mix variants)', '\u9884\u8bbe\uff0881 \u79cd\u7ec4\u5408\uff09'), original.get('ast_preset', 'none'), PRESET_NAMES)
+        win.field(preset_box,'dead_code_preset',label('Dead code projection preset','\u6b7b\u4ee3\u7801\u6295\u5c04\u9884\u8bbe'),original['dead_code_preset'],AST_DEAD_PRESETS)
+        for key, bounds in AST_ADVANCED_BOUNDS.items():
+            win.field(preset_box, key, key, original[key], bounds=bounds)
+        ttk.Label(preset_box, text=label('Furious is opt-in: stronger coverage increases build time and size.', '\u731b\u70c8\u6863\u9700\u624b\u52a8\u9009\u62e9\uff1a\u8986\u76d6\u7387\u63d0\u9ad8\u4f1a\u589e\u52a0\u6784\u5efa\u65f6\u95f4\u548c\u4f53\u79ef\u3002'), wraplength=550).pack(anchor='w')
+
         strings = ttk.LabelFrame(win.body, text=label('String encryption / splitting', '字符串加密 / 分割'), padding=8); strings.pack(fill='x', pady=8)
         modes = {'random': label('Dynamic XOR', '动态 XOR'), 'text': label('Text key', '文本密钥'), 'number': label('Byte key', '数值密钥'), 'chacha': '_chacha'}
         hash_modes = {'guard': label('Hash prefilter + exact compare', '哈希预筛选 + 原始比较'), 'hash-only': label('Hash-only (experimental)', '仅哈希（实验）')}
@@ -814,9 +907,9 @@ class EasyApp(tk.Tk):
             win.field(strings, key, label(en, cn), original[key], bounds=bounds)
         win.field(strings, 'string_hash_exclude', label('Hash exclude patterns', '哈希排除规则'), original['string_hash_exclude'])
         win.checks(strings, [('string_xor_debug', 'String debug', '字符串调试')], original, label)
-        vm = ttk.LabelFrame(win.body, text=label('VM classes (independent)', 'VM 类（独立选项）'), padding=8); vm.pack(fill='x', pady=8)
+        vm = ttk.LabelFrame(win.body, text='AST VM', padding=8); vm.pack(fill='x', pady=8)
         win.checks(vm, VM_CHECKS, original, label)
-        ttk.Label(vm, text=label('AST off disables both VM classes. IR applies its full-coverage profile.', 'AST 关闭时两类 VM 均关闭；IR 使用核心的完整覆盖档位。'), wraplength=550).pack(anchor='w')
+        ttk.Label(vm, text=label('One VM switch; coverage and dialects remain configurable.', '\u7edf\u4e00 VM \u5f00\u5173\uff1b\u8986\u76d6\u7387\u4e0e\u65b9\u8a00\u6570\u91cf\u53ef\u8c03\u3002'), wraplength=550).pack(anchor='w')
         for key, en, cn, bounds in (
                 ('vm_ratio', 'VM selection %', 'VM 选择比例 %', (0, 100)),
                 ('vm_min_ops', 'Minimum operations', '最小操作数', (1, 100000)),
@@ -828,10 +921,50 @@ class EasyApp(tk.Tk):
         win.field(vm, 'vm_include', label('VM include patterns', 'VM 包含规则'), original['vm_include'])
         win.field(vm, 'vm_exclude', label('VM exclude patterns', 'VM 排除规则'), original['vm_exclude'])
         win.checks(vm, [('vm_allow_loops', 'Allow loops', '允许循环'), ('vm_debug', 'VM debug', 'VM 调试'), ('vm_flow_constants', 'Flow-bound constants', '控制流绑定常量')], original, label)
+        win.checks(vm, [('vm_superops','Superoperators','融合超级指令'),
+                        ('vm_handler_variants','Handler variants','处理器变体'),
+                        ('vm_register_banks','Register banks','寄存器分组'),
+                        ('vm_schedule','Safe scheduling','安全指令调度'),
+                        ('vm_call_bridges','Call bridges','调用桥接')], original, label)
+        win.field(vm,'vm_dispatch','VM dispatch',original.get('vm_dispatch','auto'),('auto','table','tree','bucket'))
+        win.field(vm,'vm_opcode_file','VM opcode map (.vmmcp)',original.get('vm_opcode_file',''))
+        win.field(vm,'vm_report_file','VM audit report (.json)',original.get('vm_report_file',''))
         byte = ttk.LabelFrame(win.body, text='ByteCode_Flow', padding=8); byte.pack(fill='x', pady=8)
         win.field(byte, 'flow_ratio', label('Flow density %', '控制流密度 %'), original['flow_ratio'], bounds=(0, 100))
         win.field(byte, 'flow_max_edges', label('Maximum edges', '最大边数'), original['flow_max_edges'], bounds=(1, 12))
         win.checks(byte, BYTE_CHECKS, original, label)
+        hard = ttk.LabelFrame(win.body, text=label('Bytecode hardening / poison', '\u5b57\u8282\u7801\u5f3a\u5316 / \u8df3\u8fc7\u533a\u6295\u6bd2'), padding=8)
+        hard.pack(fill='x', pady=8)
+        win.field(hard, 'bytecode_preset', label('Hardening preset', '\u5f3a\u5316\u9884\u8bbe'), original.get('bytecode_preset','none'), BC_PRESET_NAMES)
+        labels = dict(semantic='\u8bed\u4e49\u6a21\u677f', constants='\u5e38\u91cf\u8bbf\u95ee\u591a\u6001', shuffle='\u7d22\u5f15\u8868\u4e71\u5e8f', blocks='\u57fa\u672c\u5757\u91cd\u6392', poison='\u8df3\u8fc7\u533a\u82b1\u6307\u4ee4', invalid='\u975e\u6cd5 opcode\uff08\u5b9e\u9a8c\uff09', watermark='\u8df3\u8fc7\u533a\u6c34\u5370')
+        labels.update(runtime_state='运行时状态交织',instruction_schedule='安全指令调度',
+                      call_bridges='调用桥接',region_routes='区域路由多态',
+                      include_oparg_poison='跳过区参数投毒',stack_noise='安全栈噪声',
+                      sequences='指令片段变换',encoded_constants='安全整数编码',
+                      local_edges='局部条件边变换',audit='简化器审计',
+                      randomize_build='每次构建随机化',analysis_cache='构建内分析缓存',
+                      signature_decoys='签名元数据诱饵',metadata_anonymization='代码对象元数据匿名化')
+        labels['bytecode_strategy_rotation']='Seeded strategy rotation'
+        labels['strategy_rotation']='种子驱动策略轮换'
+        labels.update(synthesis='等价片段生成',value_shares='整数状态多表示',
+                      dependency_weave='活依赖交织',region_grammar='区域规则多态',
+                      selection_audit='反简化候选选型')
+        # Backend switches can grow independently of display translations. A
+        # missing translation must never abort dialog construction and hide
+        # Apply / OK / Cancel; retain a readable fallback for future switches.
+        win.checks(hard, [('bc_'+k,k,labels.get(k,k.replace('_',' '))) for k in BC_SWITCHES], original, label)
+        win.field(hard,'bc_dead_preset','Bytecode dead-code preset',original['bc_dead_preset'],BC_DEAD_PRESETS)
+        for key,bounds in BC_BOUNDS.items():
+            win.field(hard,'bc_'+key,key,original['bc_'+key],bounds=bounds)
+        win.field(hard,'bc_watermark_text',label('Watermark text','\u6c34\u5370\u6587\u5b57'),original['bc_watermark_text'])
+        win.field(hard,'bc_extra_emoji',label('Extra emoji (; separated)','\u989d\u5916\u8868\u60c5\uff08\u5206\u53f7\u5206\u9694\uff09'),original['bc_extra_emoji'])
+        win.field(hard,'bc_exclude',label('Excluded function patterns','\u6392\u9664\u51fd\u6570\u89c4\u5219'),original['bc_exclude'])
+        ttk.Label(hard,text=label('12 built-in emoji. Invalid opcodes stay behind unconditional jumps; test your target runtime.', '\u5185\u7f6e12\u79cd\u8868\u60c5\u3002\u975e\u6cd5\u6307\u4ee4\u4ec5\u5728\u65e0\u6761\u4ef6\u8df3\u8fc7\u533a\uff0c\u8bf7\u5728\u76ee\u6807\u5f15\u64ce\u9a8c\u8bc1\u3002'),wraplength=550).pack(anchor='w')
+        def select_bytecode_preset(event=None):
+            values=apply_bytecode_preset(original,win.vars['bytecode_preset'].get())
+            for key in BC_DEFAULTS:
+                win.vars['bc_'+key].set(values['bc_'+key])
+        win.controls['bytecode_preset'].bind('<<ComboboxSelected>>',select_bytecode_preset)
         advanced_open = tk.BooleanVar(win, value=False)
         advanced_toggle = ttk.Checkbutton(win.body, text=label('Show advanced bytecode options', '显示高级字节码选项'), variable=advanced_open)
         advanced_toggle.pack(anchor='w', pady=6)
@@ -843,11 +976,19 @@ class EasyApp(tk.Tk):
         advanced_toggle.configure(command=toggle_advanced)
         win.controls['advanced_toggle'] = advanced_toggle
         win.controls['advanced_frame'] = advanced
+        def select_ast_preset(event=None):
+            values = apply_ast_preset(original, win.vars['ast_preset'].get())
+            for key in [item[0] for item in AST_CHECKS] + list(AST_ADVANCED_DEFAULTS) + ['vm_enabled', 'vm_ratio', 'vm_min_ops', 'vm_max_ops', 'vm_max_functions', 'vm_dialects', 'vm_allow_loops']:
+                if key in win.vars and key in values:
+                    win.vars[key].set(values[key])
+            win.vars['ast_level'].set(names[values['ast_level']])
+        win.controls['ast_preset'].bind('<<ComboboxSelected>>', select_ast_preset)
         def set_level(which):
             key = next(k for k, v in names.items() if v == win.vars[which].get())
             fields = AST_CHECKS if which == 'ast_level' else BYTE_CHECKS + ADVANCED_BYTE_CHECKS
             defaults = AST_DEFAULTS[key] if which == 'ast_level' else BYTE_DEFAULTS[key]
             for name, _, _ in fields: win.vars[name].set(bool(defaults.get(name, False)))
+            if which == 'ast_level': win.vars['ast_preset'].set('none')
             if which == 'bytecode_level':
                 for name in ('flow_ratio', 'flow_max_edges'): win.vars[name].set(str(defaults[name]))
         for which in ('ast_level', 'bytecode_level'):
@@ -969,10 +1110,27 @@ class EasyApp(tk.Tk):
         volume = 'strong' if self.volume_level == 'extended' else self.volume_level
         win.field(win.body, 'volume_level', label('Volume profile', '体积档位'), volume_names[volume], tuple(volume_names.values()))
         win.field(win.body, 'mcs_opmap_version', label('MCS opcode map', 'MCS opcode 映射'), self.other['mcs_opmap_version'], (0, 1))
+        win.field(win.body, 'opcode_file', label('Opcode package (.opmcp)', 'Opcode \u6620\u5c04\u5305 (.opmcp)'), self.other.get('opcode_file', ''))
+        def browse_opcode():
+            path = filedialog.askopenfilename(parent=win, filetypes=[('MCPArmor opcode package', '*.opmcp')])
+            if not path:
+                return
+            try:
+                from MCP_Armor_Src.opcodes.package import load_package
+                document = load_package(path)
+                expected='3.8' if self.other.get('target_python','2.7.18')=='3.8.x' else '2.7'
+                if document['python']!=expected:raise ValueError('Opcode package Python ABI mismatch: '+document['python']+' != '+expected)
+                win.vars['opcode_file'].set(path)
+                win.vars['target_mode'].set(target_names['netease' if document['runtime'] == 'mcs' else 'native'])
+            except (ValueError, OSError) as exc:
+                messagebox.showerror(APP_TITLE, str(exc), parent=win)
+        ttk.Button(win.body, text=label('Browse opcode package', '\u9009\u62e9 Opcode \u6620\u5c04\u5305'), command=browse_opcode).pack(anchor='e')
+        ttk.Label(win.body, text=label('2.7: built-in NetEase V1 when empty. 3.8: use a 3.8 STD package; 2.7 packages are rejected.', '2.7：留空使用内置网易 V1；3.8：使用 3.8 STD 映射包，不接受 2.7 映射包。'), wraplength=540).pack(anchor='w')
         win.field(win.body, 'output_date', label('Output date', '输出日期'), self.other['output_date'])
-        win.field(win.body, 'python27', 'Python 2.7', self.python27_path.get())
-        ttk.Button(win.body, text=label('Browse Python 2.7', '浏览 Python 2.7'), command=lambda: win.vars['python27'].set(filedialog.askopenfilename(parent=win, filetypes=[('Python', '*.exe')]) or win.vars['python27'].get())).pack(anchor='e')
-        ttk.Label(win.body, text=label('Used by the Python 2.7 target worker, not by the UI itself.', '供 Python 2.7 目标 worker 使用，不是 UI 自身的解释器。'), wraplength=540).pack(anchor='w', pady=6)
+        if self.other.get('runtime_mode','bundled')=='external':
+            win.field(win.body, 'python27', label('External Python 2.7 override (advanced)', '外部 Python 2.7 路径（高级）'), self.python27_path.get())
+            ttk.Button(win.body, text=label('Browse Python 2.7', '浏览 Python 2.7'), command=lambda: win.vars['python27'].set(filedialog.askopenfilename(parent=win, filetypes=[('Python', '*.exe')]) or win.vars['python27'].get())).pack(anchor='e')
+            ttk.Label(win.body, text=label('Used by the Python 2.7 target worker, not by the UI itself.', '供 Python 2.7 目标 worker 使用，不是 UI 自身的解释器。'), wraplength=540).pack(anchor='w', pady=6)
         win.checks(win.body, [
             ('no_bytecode_obf', 'Disable bytecode obfuscation', '关闭字节码混淆'),
             ('opcode_replacement', 'Enable opcode replacement', '启用 opcode 替换（STD / MCS）'),
@@ -999,10 +1157,14 @@ class EasyApp(tk.Tk):
                 volume_display = values.pop('volume_level')
                 mode = next(k for k, v in target_names.items() if v == target_display)
                 volume = next(k for k, v in volume_names.items() if v == volume_display)
-                py27 = values.pop('python27').strip()
+                py27 = values.pop('python27', self.python27_path.get()).strip()
                 values['mcs_opmap_version'] = int(values['mcs_opmap_version'])
                 values['output_date'] = date
-            except (ValueError, tk.TclError) as exc:
+                values['opcode_file'] = values.get('opcode_file', '').strip()
+                if values['opcode_file']:
+                    from MCP_Armor_Src.opcodes.package import load_package, mapping_from_document
+                    mapping_from_document(load_package(values['opcode_file']), 'mcs' if mode == 'netease' else 'std')
+            except (ValueError, OSError, tk.TclError) as exc:
                 messagebox.showerror(APP_TITLE, label('Invalid setting: ', '设置值无效：') + str(exc), parent=win); return
             self.other.update(values)
             self.target_mode, self.volume_level = mode, volume
@@ -1014,9 +1176,37 @@ class EasyApp(tk.Tk):
         return win
 
     def _prompt_qlearn(self):
-        text = ('需要 QLearn 快速引导吗？\n输入 → 混淆设置 → 加载器 → 其他设置 → 输出 / 混淆 → 完成' if self.language == '中文' else
-                'Start QLearn quick guide?\nInput → Setting → Loader → Other → Output / Obf → Finish')
+        text = ('需要 QLearn 快速引导吗？\n输入 → 目标 Python 版本 → 混淆设置 → 加载器 → 其他设置 → 输出 / 混淆 → 完成' if self.language == '中文' else
+                'Start QLearn quick guide?\nInput → Target Python → Setting → Loader → Other → Output / Obf → Finish')
         if messagebox.askyesno('QLearn', text, parent=self): self.open_qlearn()
+
+    def open_target_python(self, on_done=None, on_cancel=None):
+        from MCP_Armor_Src.compat.targets import normalize_target, TARGETS
+        label=lambda en,cn:cn if self.language=='中文' else en
+        win=ScrollDialog(self,label('Python target version','Python 目标版本'),690,430,on_cancel)
+        win.field(win.body,'target_python',label('Output Python ABI','输出 Python 版本'),self.other.get('target_python','2.7.18'),TARGETS)
+        win.field(win.body,'runtime_mode',label('Build runtime','构建运行时'),self.other.get('runtime_mode','bundled'),('bundled','external'))
+        ttk.Label(win.body,text=label('Bundled (default): offline private workers; no Python installation or path required. Default target: 2.7.18.','bundled（默认）：离线内置 worker，无需安装 Python 或填写路径。默认目标：2.7.18。'),wraplength=610).pack(fill='x',pady=12)
+        advanced=ttk.LabelFrame(win.body,text=label('Advanced: external interpreter override only','高级：仅外部运行时模式需要'))
+        # Keep the path out of the QLearn default flow. Existing configurations
+        # retain their override, but users explicitly opt into external mode.
+        win.field(advanced,'python38',label('External CPython 3.8 path','外部 CPython 3.8 路径'),self.other.get('python38',''))
+        ttk.Button(advanced,text=label('Browse Python 3.8','浏览 Python 3.8'),command=lambda:win.vars['python38'].set(filedialog.askopenfilename(parent=win,filetypes=[('Python','*.exe')]) or win.vars['python38'].get())).pack(anchor='e')
+        def mode_changed(*unused):
+            if win.vars['runtime_mode'].get()=='external':advanced.pack(fill='x',pady=8)
+            else:advanced.pack_forget()
+        win.vars['runtime_mode'].trace_add('write',mode_changed)
+        mode_changed()
+        def accept():
+            selected=normalize_target(win.vars['target_python'].get())
+            self.other['target_python']=selected
+            self.other['runtime_mode']=win.vars['runtime_mode'].get()
+            self.other['python38']=win.vars['python38'].get().strip()
+            if selected=='3.8.x':self.target_mode='native'
+            win.close()
+            if on_done:on_done()
+        win.button(label('Cancel','取消'),win.cancel)
+        win.button(label('Next / Save','下一步 / 保存'),accept)
 
     def open_qlearn(self):
         if self.running or self._qlearn_active: return
@@ -1033,7 +1223,8 @@ class EasyApp(tk.Tk):
         if not self._qlearn_active: return
         self._qlearn_step = step
         self._set_status('Status: QLearn - ' + step)
-        if step == 'input': self.open_input(lambda: self._qlearn_advance('setting'), self._qlearn_cancel)
+        if step == 'input': self.open_input(lambda: self._qlearn_advance('target_python'), self._qlearn_cancel)
+        elif step == 'target_python': self.open_target_python(lambda: self._qlearn_advance('setting'), self._qlearn_cancel)
         elif step == 'setting': self.open_setting(lambda: self._qlearn_advance('loader'), self._qlearn_cancel)
         elif step == 'loader': self.open_loader(lambda: self._qlearn_advance('other'), self._qlearn_cancel)
         elif step == 'other': self.open_other(lambda: self._qlearn_advance('obf'), self._qlearn_cancel)
@@ -1138,19 +1329,23 @@ class EasyApp(tk.Tk):
         ast_on = s['ast_level'] != 'off'
         byte_on = not other['no_bytecode_obf']
         mapped = byte_on and bool(other['opcode_replacement'])
-        mcs = self.target_mode == 'netease'
+        target_python=other.get('target_python','2.7.18')
+        mcs = self.target_mode == 'netease' and target_python=='2.7.18'
         source = {key: ast_on and bool(s[key]) for key, _, _ in AST_CHECKS}
+        source['ast_preset'] = s.get('ast_preset', 'none') if ast_on else 'none'
+        source['dead_code_preset'] = s['dead_code_preset']
+        for key in AST_ADVANCED_BOUNDS:
+            source[key] = s[key]
         source['module_rename'] = source['module_rename'] and self.scope == 'folder'
         source['function_split'] = source['function_split'] and self.scope == 'folder'
-        source.update(project_analysis=ast_on, vm=False,
-                      vm_ir=ast_on and bool(s['vm_ir']), vm_extension=ast_on and bool(s['vm_extension']))
+        source.update(project_analysis=ast_on, vm=ast_on and bool(s['vm_enabled']))
         for key in s:
-            if key.startswith('vm_') and key not in ('vm_ir', 'vm_extension'):
+            if key.startswith('vm_') and key not in ('vm_enabled', 'vm_ir', 'vm_extension'):
                 source[key] = split_patterns(s[key]) if key in ('vm_include', 'vm_exclude') else s[key]
             if (key.startswith('string_xor_') or key.startswith('string_hash_') or
                     key == 'string_split_parts'):
                 source[key] = s[key]
-        if not ast_on or not (s['vm_ir'] or s['vm_extension']): source['vm_ratio'] = 0
+        if not ast_on or not s['vm_enabled']: source['vm_ratio'] = 0
         source['module_rename_exclude'] = split_patterns(other['module_rename_exclude'])
         source['ast_exclude'] = split_patterns(other['ast_exclude'])
         source['string_hash_exclude'] = split_patterns(s['string_hash_exclude'])
@@ -1172,11 +1367,18 @@ class EasyApp(tk.Tk):
                    loader_mode=loader, loader_dialect=other.get('loader_dialect', 'auto'),
                    loader_vm=other.get('loader_vm', False), code_tuple_payload=payload,
                    output_date=other['output_date'], debug=other['debug'],
-                   static_check=True, python27=self.python27_path.get().strip() or None,
+                   opcode_file=other.get('opcode_file') or None,
+                   static_check=True, runtime_mode=other.get('runtime_mode','bundled'), target_python=target_python, python38=other.get('python38') or None, python27=self.python27_path.get().strip() or None,
                    anti_debug=other.get('anti_debug', False), key_len=16,
                    write_rename_mapping=other['write_rename_mapping'],
                    netease_profile='none', fix_netease_register=mcs)
-        return _yaml(sections) + ''.join('%s: %s\n' % (key, 'null' if value is None else _scalar(value)) for key, value in top.items())
+        top['bytecode_preset'] = s.get('bytecode_preset','none') if byte_on else 'none'
+        for key in BC_DEFAULTS:
+            value=s.get('bc_'+key,BC_DEFAULTS[key])
+            if key in ('extra_emoji','exclude'):value=split_patterns(value)
+            if not byte_on and key in BC_SWITCHES:value=False
+            top['bc_'+key]=value
+        return _yaml(sections) + ''.join('%s: %s\n' % (key, 'null' if value is None else ('[' + ', '.join(_scalar(item) for item in value) + ']') if isinstance(value,list) else _scalar(value)) for key, value in top.items())
 
     def open_obf(self, on_done=None, on_cancel=None):
         if self.running: return
@@ -1204,7 +1406,7 @@ class EasyApp(tk.Tk):
         def launch():
             if self._launch_obf(): win.close()
         win.button(label('Cancel', '取消'), win.cancel)
-        start = win.button('Start!', launch); start.configure(state='disabled')
+        start = win.button('Start!', launch, style='Start.TButton'); start.configure(state='disabled')
         return win
 
     def _launch_obf(self):
@@ -1220,7 +1422,7 @@ class EasyApp(tk.Tk):
             cwd = os.path.dirname(cli) if cli else ROOT_DIR
             argv = [cli, '--config', RUN_CONFIG] if cli else [sys.executable, '-m', 'MCP_Armor_Src', '--config', RUN_CONFIG]
             context = dict(output=self.output_path.get().strip(), log=bool(self.other['log_enabled']), env=os.environ.copy())
-            if self.python27_path.get().strip(): context['env']['MCPARMOR_PY27'] = self.python27_path.get().strip()
+            if self.other.get('runtime_mode','bundled')=='external' and self.python27_path.get().strip(): context['env']['MCPARMOR_PY27'] = self.python27_path.get().strip()
             self.last_run_output = '$ ' + subprocess.list2cmdline(argv) + '\n'
             self._file_progress = None
             self.running = True
@@ -1268,7 +1470,10 @@ class EasyApp(tk.Tk):
         try:
             while True:
                 event = self.events.get_nowait()
-                if event[0] == 'license':
+                if event[0] == 'outline':
+                    if event[1]==self._outline_generation:
+                        self._outline_document=event[2];self._render_outline()
+                elif event[0] == 'license':
                     _kind, self.hwid, self.expiry = event
                     splash = getattr(self, '_license_splash', None)
                     if splash is not None and splash.winfo_exists(): splash.set_expiry(self.expiry)

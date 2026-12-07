@@ -3,16 +3,22 @@
 
 
 import ast
+import copy
+from MCP_Armor_Src.ast_obf.traversal import FastNodeVisitor, FastNodeTransformer
+from MCP_Armor_Src.ast_obf.traversal import repair_locations
 import base64
 import random
 import struct
 import zlib
+import json
+from MCP_Armor_Src.ast_obf.VM.isa import VM_OPS, load_mapping, split_operation, validate_mapping
+from MCP_Armor_Src.ast_obf.VM.ir import optimize, leaders as ir_leaders
 
-from MCP_Armor_Src.ast_obf.dead_flow import (
+from MCP_Armor_Src.ast_obf.FlowTransfer.dead_flow import (
     SOURCE_VM_OPS,
 )
 
-from MCP_Armor_Src.ast_obf.literals import (
+from MCP_Armor_Src.ast_obf.StringTransfer.literals import (
     insert_source_string_xor_helpers,
 )
 
@@ -28,7 +34,7 @@ from MCP_Armor_Src.ast_obf.VM.vm_runtime import (
 
 from MCP_Armor_Src.utils.encoding import (
     byte_char, byte_value,
-    random_ident,
+    random_ident, reserve_short_identifiers,
 )
 
 
@@ -113,7 +119,7 @@ def _source_vm_make_try(body, handlers, orelse, finalbody):
 def _source_vm_desugar_with(node):
     """Expand ``with EXPR as VAR:`` into enter/exit + try/except/finally.
 
-    The traceback slot of ``__exit__`` is approximated as ``None``; cleanup,
+    The traceback slot of ``__exit__`` comes from the active exception; cleanup,
     return/break/continue and exception-suppression semantics are preserved for
     the common context-manager shapes.
     """
@@ -165,7 +171,7 @@ def _source_vm_desugar_with(node):
     stmts.append(ast.Assign(targets=[store(flag)], value=ast.Num(n=1)))
 
     handler = ast.ExceptHandler(
-        type=load('BaseException'), name=exc_name,
+        type=load('BaseException'), name=(exc_name if hasattr(ast, 'Try') else store(exc_name)),
         body=[
             ast.Assign(targets=[store(flag)], value=ast.Num(n=0)),
             ast.If(
@@ -175,7 +181,7 @@ def _source_vm_desugar_with(node):
                         ast.Attribute(value=load(exc_name), attr='__class__',
                                       ctx=ast.Load()),
                         load(exc_name),
-                        ast.Num(n=0),
+                        ast.parse("getattr(%s, '__traceback__', __import__('sys').exc_info()[2])" % exc_name, mode='eval').body,
                     ])),
                 body=[_source_vm_bare_raise()],
                 orelse=[]),
@@ -184,7 +190,7 @@ def _source_vm_desugar_with(node):
         ast.If(
             test=load(flag),
             body=[ast.Expr(value=call_exit(
-                [ast.Num(n=0), ast.Num(n=0), ast.Num(n=0)]))],
+                [ast.parse('None',mode='eval').body for _ in range(3)]))],
             orelse=[]),
     ]
     try_stmt = _source_vm_make_try(
@@ -193,7 +199,7 @@ def _source_vm_desugar_with(node):
     return stmts
 
 
-class SourceWithDesugar(ast.NodeTransformer):
+class SourceWithDesugar(FastNodeTransformer):
     def visit_With(self, node):
         self.generic_visit(node)
         return _source_vm_desugar_with(node)
@@ -202,14 +208,14 @@ class SourceWithDesugar(ast.NodeTransformer):
 def _source_vm_scope_locals(node):
     """Return the local names of a FunctionDef or Lambda, excluding globals."""
     if isinstance(node, ast.Lambda):
-        args = [_source_vm_arg_name(item) for item in node.args.args]
+        args = [_source_vm_arg_name(item) for item in (list(getattr(node.args,'posonlyargs',[]))+list(node.args.args)+list(getattr(node.args,'kwonlyargs',[])))]
         if node.args.vararg:
             args.append(_source_vm_arg_name(node.args.vararg))
         if node.args.kwarg:
             args.append(_source_vm_arg_name(node.args.kwarg))
         body = [ast.Return(value=node.body)]
     else:
-        args = [_source_vm_arg_name(item) for item in node.args.args]
+        args = [_source_vm_arg_name(item) for item in (list(getattr(node.args,'posonlyargs',[]))+list(node.args.args)+list(getattr(node.args,'kwonlyargs',[])))]
         if node.args.vararg:
             args.append(_source_vm_arg_name(node.args.vararg))
         if node.args.kwarg:
@@ -217,7 +223,7 @@ def _source_vm_scope_locals(node):
         body = node.body
     names = set(args)
 
-    class _Collect(ast.NodeVisitor):
+    class _Collect(FastNodeVisitor):
         def visit_Name(self, child):
             if isinstance(child.ctx, (ast.Store, ast.Del)):
                 names.add(child.id)
@@ -246,7 +252,7 @@ def _source_vm_captured(node, enclosing_locals):
     loads = set()
     globals_ = set()
 
-    class _Collect(ast.NodeVisitor):
+    class _Collect(FastNodeVisitor):
         def visit_Name(self, child):
             if isinstance(child.ctx, ast.Load):
                 loads.add(child.id)
@@ -335,7 +341,7 @@ def _source_vm_closure_call(worker, boxes):
 def _source_vm_enclosing_names(node):
     names = set(_source_vm_scope_locals(node))
 
-    class _Collect(ast.NodeVisitor):
+    class _Collect(FastNodeVisitor):
         def visit_FunctionDef(self, child):
             names.add(child.name)
 
@@ -351,7 +357,7 @@ def _source_vm_enclosing_names(node):
     return names
 
 
-class _NestedCollector(ast.NodeVisitor):
+class _NestedCollector(FastNodeVisitor):
     def __init__(self):
         self.items = []
 
@@ -396,7 +402,7 @@ def _cellvar_unsafe_target(node, cellvars):
     return False
 
 
-class _CellRewriter(ast.NodeTransformer):
+class _CellRewriter(FastNodeTransformer):
     """Rewrite cell-variable Name access to box subscripting, stopping at
     nested function/lambda boundaries."""
 
@@ -425,7 +431,7 @@ class _CellRewriter(ast.NodeTransformer):
         return node
 
 
-class _BodyTransformer(ast.NodeTransformer):
+class _BodyTransformer(FastNodeTransformer):
     def __init__(self, lifter, box_map, freevars_by_child):
         self.lifter = lifter
         self.box_map = box_map
@@ -519,6 +525,23 @@ class _ClosureLifter(object):
         return tree
 
     def _lift_function(self, node):
+        # The Py2 box-lifter cannot represent Python3 nonlocal writes, full
+        # signatures or definition-time annotation/default evaluation. Keep
+        # these lexical scope trees intact; the VM reports a native fence and
+        # the native bytecode/capsule layer can still protect their bodies.
+        if hasattr(ast, 'Nonlocal'):
+            for child in ast.walk(node):
+                if isinstance(child, ast.Nonlocal):
+                    node._mcp_source_vm_scope_fence='python3-nonlocal-cells'
+                    return
+                if isinstance(child, (ast.FunctionDef, ast.Lambda)) and child is not node:
+                    args=child.args
+                    if (getattr(args,'posonlyargs',()) or getattr(args,'kwonlyargs',()) or
+                            args.vararg or args.kwarg or args.defaults or
+                            getattr(child,'decorator_list',()) or getattr(child,'returns',None) or
+                            any(getattr(arg,'annotation',None) is not None for arg in args.args)):
+                        node._mcp_source_vm_scope_fence='python3-nested-function-abi'
+                        return
         if getattr(node, 'decorator_list', None):
             return
         if _source_vm_has_yield(node):
@@ -577,7 +600,7 @@ class _ClosureLifter(object):
 
 
 def _source_vm_has_yield(node):
-    class _YieldCheck(ast.NodeVisitor):
+    class _YieldCheck(FastNodeVisitor):
         def __init__(self):
             self.found = False
 
@@ -596,7 +619,7 @@ def _source_vm_has_yield(node):
     return checker.found
 
 
-class _GeneratorDesugar(ast.NodeTransformer):
+class _GeneratorDesugar(FastNodeTransformer):
     """Convert generator functions into a thin callable + a native generator.
 
     The body is hoisted to a module-level native generator worker, and the
@@ -620,6 +643,9 @@ class _GeneratorDesugar(ast.NodeTransformer):
         self.generic_visit(node)
         self.depth -= 1
         if not _source_vm_has_yield(node):
+            return node
+        if hasattr(ast, 'YieldFrom'):
+            node._mcp_source_vm_scope_fence='python3-native-generator-protocol'
             return node
         doc = _source_vm_docstring_stmt(node.body)
         worker_name = random_ident()
@@ -710,13 +736,17 @@ def collect_source_vm_global_names(tree, generated_statements=None):
     return names
 
 
-class SourceVMTransformer(ast.NodeTransformer):
+class SourceVMTransformer(FastNodeTransformer):
     def __init__(self, ratio=15, min_ops=8, max_ops=160, max_functions=8,
                  includes=None, excludes=None, allow_loops=False, debug=False,
                  dotzero_relay=False, binary_payload=False,
                  encrypt_names=False, dialect_index=0, dialect_count=1,
                  flow_constants=False, exception_trap_ratio=0,
-                 known_global_names=None):
+                 known_global_names=None, profile=None, reports=None):
+        self.profile = dict(profile or {})
+        self.reports = reports if reports is not None else []
+        self.dispatch = self.profile.get('dispatch', 'auto')
+        if self.dispatch == 'auto': self.dispatch = random.choice(('table','tree','bucket'))
         self.ratio = max(0, min(100, int(ratio or 0)))
         self.min_ops = max(1, int(min_ops or 1))
         self.max_ops = max(self.min_ops, int(max_ops or self.min_ops))
@@ -745,16 +775,18 @@ class SourceVMTransformer(ast.NodeTransformer):
         self.capability_token = random.randint(1, 0x7fffffff)
         values = []
         used_values = set()
-        while len(values) < len(SOURCE_VM_OPS):
+        while len(values) < len(VM_OPS):
             value = random.randint(0x10000000, 0x6fffffff)
             if value not in used_values:
                 used_values.add(value)
                 values.append(value)
-        self.tokens = dict(list(zip(SOURCE_VM_OPS, values)))
+        self.tokens = dict(list(zip(VM_OPS, values)))
+        custom = self.profile.get('opcode_mapping')
+        if custom is not None: self.tokens = dict(custom)
         payload_names = ('seed', 'stride', 'mapkey', 'mapping', 'raw',
                          'consts', 'names', 'regcount', 'plans', 'cache',
                          'entry', 'seal', 'blocks', 'exceptions',
-                         'single', 'fast', 'compact', 'flow')
+                         'single', 'fast', 'compact', 'flow', 'banks')
         payload_order = list(payload_names)
         random.shuffle(payload_order)
         self.payload_slots = dict((name, index) for index, name in enumerate(payload_order))
@@ -780,7 +812,9 @@ class SourceVMTransformer(ast.NodeTransformer):
         self.count = 0
 
     def eligible_name(self, name, qualname=None, budget=100):
+        self.last_selection_reason='ratio-or-cost-budget'
         if self.max_functions and self.count >= self.max_functions:
+            self.last_selection_reason='function-budget'
             return False
         # Runtime-discovered registration hooks are part of the host ABI.  In
         # particular command decorators such as ``__bind_command__`` execute
@@ -790,14 +824,18 @@ class SourceVMTransformer(ast.NodeTransformer):
         # stable even when an unlimited VM profile clears the user exclude
         # list.  This mirrors the global-rename ABI guard.
         if (name.startswith('__') and name.endswith('__')):
+            self.last_selection_reason='host-abi-dunder'
             return False
         if name.startswith('_mcp_') or source_vm_name_matches(name, self.excludes):
+            self.last_selection_reason='excluded-name'
             return False
         if self.includes and not source_vm_name_matches(name, self.includes):
+            self.last_selection_reason='not-included'
             return False
         identity = qualname or name
         if (sum(byte_value(ch) for ch in identity) % self.dialect_count !=
                 self.dialect_index):
+            self.last_selection_reason='other-dialect'
             return False
         effective = max(0, min(100, int(self.ratio * budget / 100)))
         return effective >= 100 or random.randint(1, 100) <= effective
@@ -833,27 +871,7 @@ class SourceVMTransformer(ast.NodeTransformer):
                 self.used_virtual_tokens.add(token)
                 virtual_tokens.append(token)
 
-        leaders = set([0])
-        controls = set(['JUMP', 'JFALSE', 'JTRUE', 'NEXT', 'RETURN'])
-        for index, instruction in enumerate(compiler.instructions):
-            op = instruction[0]
-            if op not in controls:
-                continue
-            if index + 1 < len(compiler.instructions):
-                leaders.add(index + 1)
-            target = None
-            if op == 'JUMP':
-                target = instruction[1]
-            elif op in ('JFALSE', 'JTRUE'):
-                target = instruction[2]
-            elif op == 'NEXT':
-                target = instruction[3]
-            if target is not None and 0 <= target < len(compiler.instructions):
-                leaders.add(target)
-        for index in range(1, len(compiler.instructions)):
-            if (compiler.instruction_handlers[index] !=
-                    compiler.instruction_handlers[index - 1]):
-                leaders.add(index)
+        leaders = set(ir_leaders(compiler))
         leaders = sorted(leaders)
         flow_seeds = {}
         used_flow_seeds = set()
@@ -878,12 +896,15 @@ class SourceVMTransformer(ast.NodeTransformer):
         decoded_instructions = []
         for pc, instruction in enumerate(compiler.instructions):
             operands = list(instruction[1:])
-            if instruction[0] == 'JUMP':
+            base_op, _fused, _variant = split_operation(instruction[0])
+            if _variant == 2: operands[1], operands[2] = operands[2], operands[1]
+            if base_op == 'JUMP':
                 operands[0] = virtual_target(operands[0])
-            elif instruction[0] in ('JFALSE', 'JTRUE'):
+            elif base_op in ('JFALSE', 'JTRUE'):
                 operands[1] = virtual_target(operands[1])
-            elif instruction[0] == 'NEXT':
+            elif base_op == 'NEXT':
                 operands[2] = virtual_target(operands[2])
+            if _variant == 2: operands[1], operands[2] = operands[2], operands[1]
             salt = random.randint(1, 0x7fffffff)
             base = (seed + salt * stride) & 0x7fffffff
             next_token = virtual_target(pc + 1)
@@ -953,8 +974,9 @@ class SourceVMTransformer(ast.NodeTransformer):
             const_key = random.randint(1, 0x7fffffff)
             const_sites = {}
             for pc, instruction in enumerate(compiler.instructions):
-                if instruction[0] == 'CONST':
-                    const_sites[instruction[2]] = flow_seeds[block_for_pc[pc]]
+                base_op, _fused, _variant = split_operation(instruction[0])
+                if base_op == 'CONST':
+                    const_sites[instruction[3] if _variant == 2 else instruction[2]] = flow_seeds[block_for_pc[pc]]
             constant_rows = []
             for index, value in enumerate(stored_constants):
                 flow_seed = const_sites.get(index, flow_seeds[leaders[0]])
@@ -1005,7 +1027,13 @@ class SourceVMTransformer(ast.NodeTransformer):
             stored_names = (
                 'N', name_seed, name_step, name_bias, name_drift,
                 tuple(name_rows))
+        banks = []
+        if self.profile.get('register_banks', True) and 1 < len(leaders) and compiler.next_reg <= 128:
+            for leader in leaders:
+                permutation = list(range(compiler.next_reg)); random.shuffle(permutation)
+                banks.append((virtual_tokens[leader], tuple(permutation)))
         logical = {
+            'banks': tuple(banks),
             'seed': seed, 'stride': stride, 'mapkey': map_key,
             'mapping': encoded_map, 'raw': raw_payload,
             'consts': stored_constants, 'names': stored_names,
@@ -1033,6 +1061,7 @@ class SourceVMTransformer(ast.NodeTransformer):
     def visit_FunctionDef(self, node):
         if (getattr(node, '_mcp_source_synthetic', False) or
                 getattr(node, '_mcp_source_vm_wrapped', False)):
+            self.reports.append(dict(name=node.name,status='native',reason='selection-or-unsupported',dialect=self.dialect_index))
             return node
         # Only the parsed wrapper *body* is transplanted below; ``node.args``
         # and all defaults/annotations remain on the original FunctionDef.
@@ -1042,6 +1071,7 @@ class SourceVMTransformer(ast.NodeTransformer):
         # guard.
         args = getattr(node, 'args', None)
         if args is None:
+            self.reports.append(dict(name=node.name,status='native',reason='selection-or-unsupported',dialect=self.dialect_index))
             return node
         nested = self.function_depth > 0
         self.function_depth += 1
@@ -1053,29 +1083,49 @@ class SourceVMTransformer(ast.NodeTransformer):
         # VM wrapper has no closure tuple, so preserve it until closure cells
         # are represented explicitly by the VM.
         if nested:
+            self.reports.append(dict(name=node.name,status='native',reason='nested-scope',dialect=self.dialect_index))
+            return node
+        fence=getattr(node,'_mcp_source_vm_scope_fence',None)
+        if fence:
+            self.reports.append(dict(name=node.name,status='native',reason=fence,dialect=self.dialect_index))
             return node
         selection_name = getattr(node, '_mcp_source_original_name', node.name)
         budget = getattr(node, '_mcp_source_cost_budget', 100)
         if getattr(node, '_mcp_source_hot', False):
+            self.reports.append(dict(name=node.name,status='native',reason='hot-function',dialect=self.dialect_index))
             return node
         if not self.eligible_name(
                 selection_name,
                 getattr(node, '_mcp_source_qualname', selection_name),
                 budget):
+            if self.last_selection_reason != 'other-dialect':
+                self.reports.append(dict(name=node.name,status='native',reason=self.last_selection_reason,dialect=self.dialect_index))
             return node
         doc_statement = _source_vm_docstring_stmt(node.body)
-        node.body = SourceWithDesugar().visit(
-            ast.Module(body=node.body)).body
-        body = node.body[1:] if doc_statement is not None else node.body
+        # Eligibility/compilation is speculative. Never transplant desugared
+        # with/exception nodes into a function that is ultimately left native.
+        # In particular Python 2 ExceptHandler.name is an expression, not the
+        # Python 3 string field; leaked candidates previously failed a later
+        # unrelated cipher-table validation with "lineno missing from expr".
+        candidate_body = node.body
+        if any(isinstance(item, ast.With) for item in ast.walk(node)):
+            candidate_body = SourceWithDesugar().visit(
+                ast.Module(body=copy.deepcopy(node.body))).body
+        body = candidate_body[1:] if doc_statement is not None else candidate_body
         checker = SourceVMEligibility()
         for statement in body:
             checker.visit(statement)
         if (not checker.ok or (checker.has_loop and not self.allow_loops) or
                 checker.node_count < self.min_ops or checker.node_count > self.max_ops):
+            reason=(checker.reason if not checker.ok else 'loops-disabled' if checker.has_loop and not self.allow_loops else 'ast-size-limit')
+            self.reports.append(dict(name=node.name,status='native',reason=reason,dialect=self.dialect_index))
             return node
         try:
-            compiler = SourceVMCompiler(node).compile(body)
-        except (ValueError, KeyError, TypeError):
+            compiler_node=copy.copy(node)
+            compiler_node.body=candidate_body
+            compiler = SourceVMCompiler(compiler_node).compile(body)
+        except (ValueError, KeyError, TypeError) as error:
+            self.reports.append(dict(name=node.name,status='native',reason='compiler-'+type(error).__name__,detail=str(error),dialect=self.dialect_index))
             return node
         if self.known_global_names is not None:
             global_refs = set()
@@ -1083,8 +1133,10 @@ class SourceVMTransformer(ast.NodeTransformer):
                 if instruction[0] == 'GLOBAL':
                     global_refs.add(compiler.names[instruction[2]])
             if not global_refs.issubset(self.known_global_names):
+                self.reports.append(dict(name=node.name,status='native',reason='unknown-global',dialect=self.dialect_index))
                 return node
         if len(compiler.instructions) > self.max_ops:
+            self.reports.append(dict(name=node.name,status='native',reason='selection-or-unsupported',dialect=self.dialect_index))
             return node
         # Preserve the pre-wrapper public signature for the AST smoke audit.
         # Predicate weaving may have appended private parameters, which are
@@ -1105,6 +1157,11 @@ class SourceVMTransformer(ast.NodeTransformer):
                   (getattr(node.args, 'kwonlyargs', []) or [])),
             smoke_arg_name(getattr(node.args, 'vararg', None)),
             smoke_arg_name(getattr(node.args, 'kwarg', None)))
+        statistics = optimize(compiler, random, self.profile.get('superops', True),
+                              self.profile.get('schedule', True), self.profile.get('handler_variants', True))
+        statistics.update(name=selection_name, status='virtualized', dispatch=self.dispatch,
+                          register_banks=self.profile.get('register_banks', True), dialect=self.dialect_index)
+        self.reports.append(statistics)
         self.used_ops.update(compiler.used_ops)
         payload_name = random_ident()
         payload = self.encode_payload(
@@ -1121,7 +1178,7 @@ class SourceVMTransformer(ast.NodeTransformer):
             payload_name, self.envelope_name, payload, mirror,
             self.capability_name)).body[0]
         self.payload_statements.append(statement)
-        arg_names = [_source_vm_arg_name(item) for item in node.args.args]
+        arg_names = [_source_vm_arg_name(item) for item in (list(getattr(node.args,'posonlyargs',[]))+list(node.args.args)+list(getattr(node.args,'kwonlyargs',[])))]
         def_arg_names = list(arg_names)
         if node.args.vararg:
             def_arg_names.append('*' + _source_vm_arg_name(node.args.vararg))
@@ -1193,22 +1250,16 @@ class SourceVMTransformer(ast.NodeTransformer):
             self.namespace_name, self.sentinel_name, self.payload_slots,
             self.row_slots, self.envelope_name, self.envelope_open_name,
             self.capability_name, self.capability_token, self.debug,
-            self.dotzero_relay, self.compact_ops)
-        insert_source_string_xor_helpers(tree, helpers + self.payload_statements)
+            self.dotzero_relay, self.compact_ops, self.dispatch, self.profile.get('call_bridges',True))
+        insert_source_string_xor_helpers(tree, helpers + self.payload_statements, repair=False)
         if self.debug:
             print('[DEBUG] AST VM functions=%d instructions=%d fused=%d compact=%d max_regs=%d' % (
                 self.count, self.total_instruction_count,
                 self.fused_function_count, self.compact_function_count,
                 self.max_register_count))
-        ast.fix_missing_locations(tree)
-        # VM helpers are hand-built and Python 2.7's fixer skips several
-        # expression descendants. Seed coordinates on every generated node.
-        for _node in ast.walk(tree):
-            if isinstance(_node, (ast.stmt, ast.expr)):
-                if getattr(_node, 'lineno', None) is None:
-                    _node.lineno = 1
-                if getattr(_node, 'col_offset', None) is None:
-                    _node.col_offset = 0
+        repair_locations(tree)
+        if hasattr(ast, 'Constant'):
+            ast.fix_missing_locations(tree)
         return tree
 
 
@@ -1219,7 +1270,27 @@ def virtualize_source_functions(tree, ratio=15, min_ops=8, max_ops=160,
                                 encrypt_names=False, dialects=1,
                                 flow_constants=False,
                                 exception_trap_ratio=0,
-                                known_global_names=None):
+                                known_global_names=None, profile=None):
+    profile = dict(profile or {})
+    if profile.get('dispatch','auto') not in ('auto','table','tree','bucket'):
+        raise ValueError('unknown VM dispatch')
+    for key in ('superops','handler_variants','register_banks','schedule','call_bridges'):
+        if key in profile and not isinstance(profile[key],bool):raise ValueError('VM '+key+' must be bool')
+    if profile.get('report_file') and not profile['report_file'].lower().endswith('.json'):
+        raise ValueError('VM report must end in .json')
+    if profile.get('opcode_mapping') is not None:
+        profile['opcode_mapping']=dict(validate_mapping(profile['opcode_mapping']))
+    if profile.get('opcode_file'):
+        profile['opcode_mapping'] = load_mapping(profile['opcode_file'])
+    reserved = []
+    for original_node in ast.walk(tree):
+        for key in ('id','arg','name'):
+            value = getattr(original_node,key,None)
+            if isinstance(value,str): reserved.append(value)
+        if isinstance(original_node,ast.arguments):
+            reserved.extend(v for v in (original_node.vararg,original_node.kwarg) if isinstance(v,str))
+    reserve_short_identifiers(reserved)
+    reports=[]
     tree, generator_names = _desugar_generators(tree)
     tree, hoisted_names = _hoist_nested_functions(tree)
     all_hoisted = generator_names + hoisted_names
@@ -1239,10 +1310,15 @@ def virtualize_source_functions(tree, ratio=15, min_ops=8, max_ops=160,
             ratio, min_ops, max_ops, slots, includes, excludes,
             allow_loops, debug, dotzero_relay, binary_payload, encrypt_names,
             index, dialects, flow_constants, exception_trap_ratio,
-            known_global_names)
+            known_global_names, profile, reports)
         tree = transformer.visit(tree)
         tree = transformer.finish(tree)
         total += transformer.count
         if max_functions:
             remaining -= transformer.count
+    tree._mcp_vm_report = reports
+    report_path = profile.get('report_file')
+    if report_path:
+        with open(report_path, 'w') as report_stream:
+            json.dump(reports, report_stream, sort_keys=True, indent=2)
     return tree, total

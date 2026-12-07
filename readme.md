@@ -46,3 +46,31 @@
 | 操作系统            | Windows 7+ / Ubuntu 18.04+ |
 
 > **注意**：由于 AST 模块在 Python 3.13 中引入新特性（如 `ast.unparse` 等），本工具必须使用该版本构建 AST 混淆层，并与主混淆器通过进程间通信协作。
+
+
+## Offline bundled target runtimes
+
+Builds now default to `runtime_mode: bundled`: keep `runtimes/` beside MCPArmor.
+The Windows x64 pack includes private CPython 2.7.18 and CPython 3.8.10 workers,
+standard libraries, native dependencies, PSF licenses and an SHA-256 inventory.
+Users choose only the target ABI; no target-Python installation or PATH setting
+is required. Runtime files are never downloaded automatically. Missing/corrupt
+packs fail clearly rather than silently switching to a system interpreter.
+
+`--runtime-mode external --python27 PATH` or `--python38 PATH` remains an explicit
+advanced override. Old saved paths are ignored by default in bundled mode.
+Build maintainers stage the pack with `build/prepare_runtime_pack.py` from trusted
+local distributions; `build/build_nuitka_three.ps1 -StageOnly` verifies the actual
+release layout without compiling executables. Normal packaging targets CLI and
+EasyUI only; the legacy MCP_Armor_UI is untouched. See `runtimes/README.md`.
+
+## Native semantic IR (2.7.18 / 3.8.x)
+
+The opt-in `woven` bytecode preset adds bounded equivalent-fragment synthesis,
+integer share representations, live dependency updates, per-region grammars and
+cost/repetition-aware local-simplification selection. Both target ABIs have
+independent codecs and verification. EasyUI exposes all switches and budgets;
+existing defaults remain unchanged. Per-output `.hardening.json` records actual
+commits, fences and rollbacks, not a security-strength score. See
+`MCP_Armor_Src/bytecode_obf/SemanticIR/README.md` and
+`tools/benchmark_semantic_ir.py` for limits and reproducible measurements.

@@ -34,6 +34,10 @@ class ScrollDialog(tk.Toplevel):
         ttk.Separator(self).grid(row=1, column=0, sticky='ew')
         self.footer = ttk.Frame(self, padding=(10, 8))
         self.footer.grid(row=2, column=0, sticky='ew')
+        self._footer_buttons = []
+        self._footer_layout = None
+        self._footer_columns = 0
+        self.footer.bind('<Configure>', self._layout_buttons, add='+')
         self.vars = {}
         self.controls = {}
         self.on_cancel = on_cancel
@@ -59,10 +63,37 @@ class ScrollDialog(tk.Toplevel):
         if isinstance(owner, tk.Toplevel) and owner.winfo_exists():
             owner.grab_set()
 
-    def button(self, text, command, side='right'):
-        button = ttk.Button(self.footer, text=text, command=command)
-        button.pack(side=side, padx=4)
+    def button(self, text, command, side='right', style=None):
+        options = dict(text=text, command=command)
+        if style is not None:options['style'] = style
+        button = ttk.Button(self.footer, **options)
+        self._footer_buttons.append((button, side))
+        self._footer_layout = None
+        self._layout_buttons()
         return button
+
+    def _layout_buttons(self, _event=None):
+        """Keep all actions reachable at narrow widths / enlarged DPI fonts."""
+        if not self._footer_buttons:return
+        ordered = ([item for item in self._footer_buttons if item[1] == 'left'] +
+                   list(reversed([item for item in self._footer_buttons if item[1] != 'left'])))
+        cell_width = max(button.winfo_reqwidth() for button, _side in ordered) + 8
+        available = max(1, self.footer.winfo_width() - 20)
+        columns = min(len(ordered), max(1, available // cell_width))
+        layout = (columns, cell_width, len(ordered))
+        if layout == self._footer_layout:return
+        self._footer_layout = layout
+        for column in range(self._footer_columns):
+            self.footer.columnconfigure(column, weight=0, uniform='')
+        for column in range(columns):
+            self.footer.columnconfigure(column, weight=1, uniform='footer')
+        self._footer_columns = columns
+        for index, (button, side) in enumerate(ordered):
+            button.grid(row=index // columns, column=index % columns,
+                        sticky='w' if side == 'left' else 'e', padx=4, pady=2)
+        rows = (len(ordered) + columns - 1) // columns
+        footer_height = rows * (max(button.winfo_reqheight() for button, _side in ordered) + 4) + 16
+        self.minsize(360, max(220, footer_height + 80))
 
     def field(self, parent, key, text, value, choices=None, bounds=None):
         row = ttk.Frame(parent)

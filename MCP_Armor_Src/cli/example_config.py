@@ -5,6 +5,9 @@
 
 EXAMPLE_CONFIG = '''# py27_byte_obf config.yml
 runtime:
+  runtime_mode: "bundled"  # offline private runtime; no installed interpreter needed
+  target_python: "2.7.18"  # or "3.8.x"
+  python38: null
   python27: null           # CPython 2.7 directory or full python.exe path
 
 static_check:

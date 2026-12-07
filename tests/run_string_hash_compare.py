@@ -12,11 +12,16 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from MCP_Armor_Src.ast_obf.control_flow import build_source_tree
-from MCP_Armor_Src.ast_obf.string_compare import (
-    _inline_hash_source, stable_text_hash,
+from MCP_Armor_Src.ast_obf.pipeline import (
+    build_source_tree,
 )
-from MCP_Armor_Src.ast_obf.structure import render_source_tree
+from MCP_Armor_Src.ast_obf.StringTransfer.string_compare import (
+    _inline_hash_source,
+    stable_text_hash,
+)
+from MCP_Armor_Src.ast_obf.emitter import (
+    render_source_tree,
+)
 from MCP_Armor_Src.cli.parser import build_arg_parser
 from MCP_Armor_Src.pipeline.options import merge_options
 from MCP_Armor_Src.pipeline.processor import process_single
@@ -85,6 +90,7 @@ def _run_pipeline(python27, inline, variants):
             '--no-static-check',
             '--no-source-global-rename',
             '--loader-mode', 'function',
+            '--opcode-runtime', 'std', '--no-opcode-replacement',
             '--source-string-hash-compare',
             '--source-string-hash-mode', 'guard',
             '--source-string-hash-min-length', '3',

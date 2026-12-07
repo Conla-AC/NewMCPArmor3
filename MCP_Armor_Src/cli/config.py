@@ -93,9 +93,18 @@ def flatten_config(config, prefix=''):
 def collect_provided_options(argv):
     provided = set()
     mapping = {
+        '--ast-preset': 'ast_preset',
+        '--opcode-file': 'opcode_file', '--no-opcode-replacement': 'opcode_replacement',
+        '--no-source-semantic-replace': 'source_semantic_replace',
+        '--no-source-dead-code': 'source_dead_code',
+        '--no-source-reference-writes': 'source_reference_writes',
+        '--no-source-string-table': 'source_string_table',
+        '--no-source-string-cross-key': 'source_string_cross_key',
         '--output-date': 'output_date',
         '--folder': 'folder', '--obfuscate-init': 'obfuscate_init', '--emit-pyc': 'emit_pyc', '-o': 'output', '--output': 'output', '--preset': 'preset', '--resource-profile': 'resource_profile',
         '--debug': 'debug', '--header-mode': 'header_mode',
+        '--bytecode-strategy-rotation': 'bytecode_strategy_rotation',
+        '--no-bytecode-strategy-rotation': 'bytecode_strategy_rotation',
         '--banner-mode': 'header_mode',
         '--static-check': 'static_check', '--no-static-check': 'static_check',
         '--netease-profile': 'netease_profile',
@@ -196,6 +205,8 @@ def collect_provided_options(argv):
         '--bytecode-flow-block-shuffle-ratio': 'bytecode_flow_block_shuffle_ratio',
         '--bytecode-flow-block-shuffle-max-blocks': 'bytecode_flow_block_shuffle_max_blocks',
         '--bytecode-strategy-variation': 'bytecode_strategy_variation',
+        '--bytecode-strategy-rotation': 'bytecode_strategy_rotation',
+        '--no-bytecode-strategy-rotation': 'bytecode_strategy_rotation',
         '--bytecode-strategy-seed': 'bytecode_strategy_seed',
         '--bytecode-delayed-const-access': 'bytecode_delayed_const_access',
         '--bytecode-delayed-constants': 'bytecode_delayed_const_access',
@@ -278,11 +289,34 @@ def collect_provided_options(argv):
         '--filename-mode': 'filename_mode', '--include': 'include', '--exclude': 'exclude',
         '--obfuscate-modmain': 'obfuscate_modmain', '--target-side': 'target_side',
         '--clean-output': 'clean_output', '--copy-pyc': 'copy_pyc', '--deploy-target': 'deploy_target', '--fix-netease-register': 'fix_netease_register',
-        '--python27': 'python27',
+        '--runtime-mode': 'runtime_mode', '--target-python': 'target_python', '--python38': 'python38', '--python27': 'python27',
         '--package-name': 'package_name', '--namespace': 'namespace', '--inner-opcode-tunnel': 'inner_opcode_tunnel',
         '--opcode-runtime': 'opcode_runtime', '--mcs-opmap-version': 'mcs_opmap_version',
     }
+    from MCP_Armor_Src.ast_obf.PresetUtils.registry import DEFAULTS
+    for key in DEFAULTS:
+        mapping['--source-' + key.replace('_', '-')] = 'source_' + key
+    from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import DEFAULTS as BYTE_DEFAULTS
+    mapping['--source-vm-superops']='source_vm_superops'
+    mapping['--no-source-vm-superops']='source_vm_superops'
+    mapping['--source-vm-handler-variants']='source_vm_handler_variants'
+    mapping['--no-source-vm-handler-variants']='source_vm_handler_variants'
+    mapping['--source-vm-register-banks']='source_vm_register_banks'
+    mapping['--no-source-vm-register-banks']='source_vm_register_banks'
+    mapping['--source-vm-schedule']='source_vm_schedule'
+    mapping['--no-source-vm-schedule']='source_vm_schedule'
+    mapping['--source-vm-call-bridges']='source_vm_call_bridges'
+    mapping['--no-source-vm-call-bridges']='source_vm_call_bridges'
+    mapping['--source-vm-dispatch']='source_vm_dispatch'
+    mapping['--source-vm-opcode-file']='source_vm_opcode_file'
+    mapping['--source-vm-report-file']='source_vm_report_file'
+    mapping['--bytecode-preset']='bytecode_preset'
+    mapping['--no-source-vm']='source_vm'
+    for key in BYTE_DEFAULTS:
+        mapping['--bc-'+key.replace('_','-')]='bc_'+key
+        mapping['--no-bc-'+key.replace('_','-')]='bc_'+key
     for item in argv:
+        item = item.split('=', 1)[0]
         if item in mapping:
             provided.add(mapping[item])
     return provided
@@ -292,7 +326,7 @@ def apply_config(args, config):
     flat = flatten_config(config or {})
     aliases = {
         'input': 'input', 'output': 'output', 'folder': 'folder', 'obfuscate_init': 'obfuscate_init', 'project_obfuscate_init': 'obfuscate_init', 'emit_pyc': 'emit_pyc', 'preset': 'preset', 'resource_profile': 'resource_profile',
-        'python27': 'python27', 'runtime_python27': 'python27',
+        'runtime_mode': 'runtime_mode', 'runtime_runtime_mode': 'runtime_mode', 'target_python': 'target_python', 'runtime_target_python': 'target_python', 'python38': 'python38', 'runtime_python38': 'python38', 'python27': 'python27', 'runtime_python27': 'python27',
         'static_check': 'static_check',
         'static_check_enabled': 'static_check',
         'netease_profile': 'netease_profile', 'profile': 'netease_profile',
@@ -413,7 +447,7 @@ def apply_config(args, config):
         'bytecode_flow_block_shuffle_ratio': 'bytecode_flow_block_shuffle_ratio', 'flow_block_shuffle_ratio': 'bytecode_flow_block_shuffle_ratio',
         'bytecode_cfg_block_shuffle_max_blocks': 'bytecode_flow_block_shuffle_max_blocks', 'cfg_block_shuffle_max_blocks': 'bytecode_flow_block_shuffle_max_blocks',
         'bytecode_flow_block_shuffle_max_blocks': 'bytecode_flow_block_shuffle_max_blocks', 'flow_block_shuffle_max_blocks': 'bytecode_flow_block_shuffle_max_blocks',
-        'bytecode_strategy_variation': 'bytecode_strategy_variation', 'bytecode_strategy_seed': 'bytecode_strategy_seed',
+        'bytecode_strategy_variation': 'bytecode_strategy_variation', 'bytecode_strategy_rotation': 'bytecode_strategy_rotation', 'bytecode_strategy_seed': 'bytecode_strategy_seed',
         'bytecode_delayed_const_access': 'bytecode_delayed_const_access',
         'bytecode_delayed_constants': 'bytecode_delayed_const_access',
         'bytecode_delayed_const_limit': 'bytecode_delayed_const_limit',
@@ -645,6 +679,37 @@ def apply_config(args, config):
         'outer_fake_payload_mirrors': 'fake_payload_mirrors', 'outer_payload_graph_decoys': 'payload_graph_decoys', 'outer_api_decoy_refs': 'api_decoy_refs',
         'outer_loader_decoy_tuples': 'loader_decoy_tuples',
     }
+    from MCP_Armor_Src.ast_obf.PresetUtils.registry import DEFAULTS
+    for key in DEFAULTS:
+        aliases[key] = 'source_' + key
+        aliases['source_' + key] = 'source_' + key
+    aliases['source_vm_superops']='source_vm_superops'
+    aliases['vm_superops']='source_vm_superops'
+    aliases['source_vm_handler_variants']='source_vm_handler_variants'
+    aliases['vm_handler_variants']='source_vm_handler_variants'
+    aliases['source_vm_register_banks']='source_vm_register_banks'
+    aliases['vm_register_banks']='source_vm_register_banks'
+    aliases['source_vm_schedule']='source_vm_schedule'
+    aliases['vm_schedule']='source_vm_schedule'
+    aliases['source_vm_call_bridges']='source_vm_call_bridges'
+    aliases['vm_call_bridges']='source_vm_call_bridges'
+    aliases['source_vm_dispatch']='source_vm_dispatch'
+    aliases['vm_dispatch']='source_vm_dispatch'
+    aliases['source_vm_opcode_file']='source_vm_opcode_file'
+    aliases['vm_opcode_file']='source_vm_opcode_file'
+    aliases['source_vm_report_file']='source_vm_report_file'
+    aliases['vm_report_file']='source_vm_report_file'
+    aliases['opcode_file'] = 'opcode_file'
+    aliases['bytecode_opcode_file'] = 'opcode_file'
+    aliases['opcode_package'] = 'opcode_file'
+    aliases['ast_preset'] = 'ast_preset'
+    aliases['source_ast_preset'] = 'ast_preset'
+    from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import DEFAULTS as BYTE_DEFAULTS
+    aliases['bytecode_preset']='bytecode_preset'
+    aliases['bytecode_hardening_preset']='bytecode_preset'
+    for key in BYTE_DEFAULTS:
+        aliases['bc_'+key]='bc_'+key
+        aliases['bytecode_hardening_'+key]='bc_'+key
     provided = getattr(args, '_provided_options', set())
     for key, value in list(flat.items()):
         key_norm = key.replace('-', '_')

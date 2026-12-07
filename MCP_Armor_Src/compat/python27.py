@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Locate and validate the CPython 2.7 target interpreter."""
+"""Resolve the private CPython 2.7 worker; external discovery is opt-in."""
 
 import os
 import subprocess
@@ -35,12 +35,19 @@ def _normalize_candidate(candidate):
     return os.path.abspath(found) if found else None
 
 
-def resolve_python27(configured=None, required=False):
-    """Resolve a Python 2.7 executable from config, environment, or defaults.
+def resolve_python27(configured=None, required=False, runtime_mode='bundled'):
+    """Resolve bundled by default, ignoring stale installed-Python paths.
 
-    A configured value may point either to ``python.exe`` or its installation
-    directory. Configuration takes precedence over ``MCPARMOR_PY27``.
+    In explicit external mode config takes precedence over environment/state.
     """
+    if runtime_mode not in ('bundled','external'):
+        raise Python27Error('unknown runtime mode: '+str(runtime_mode))
+    if runtime_mode=='bundled':
+        from MCP_Armor_Src.compat.bundled_runtime import require_bundled_runtime,BundledRuntimeError
+        try:return require_bundled_runtime('2.7.18')['executable']
+        except BundledRuntimeError:
+            if required:raise
+            return None
     saved = None
     if os.path.isfile(STATE_FILE):
         try:
@@ -69,9 +76,13 @@ def resolve_python27(configured=None, required=False):
     return None
 
 
-def require_python27(configured=None):
+def require_python27(configured=None, runtime_mode='bundled'):
     """Return a resolved executable after confirming it is CPython 2.7."""
-    executable = resolve_python27(configured, required=True)
+    executable = resolve_python27(configured, required=True, runtime_mode=runtime_mode)
+    if runtime_mode=='bundled':
+        # The private resolver has already checked hashes and the exact ABI
+        # under a clean environment; do not reprobe using inherited PYTHONHOME.
+        return executable
     command = [
         executable, '-c',
         'import platform,sys;sys.stdout.write(platform.python_implementation()+'

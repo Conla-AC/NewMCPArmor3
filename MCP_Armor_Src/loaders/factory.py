@@ -10,7 +10,7 @@ import zlib
 
 from MCP_Armor_Src.utils.branding import normalize_output_date
 
-from MCP_Armor_Src.opcode_rep_netease.opcode_maps import (
+from MCP_Armor_Src.opcodes.mapping import (
     encode_opcode_table,
     encode_runtime_opcode_rows,
     invert_opcode_map,
@@ -948,7 +948,8 @@ def make_source_loader(source, options):
 def make_loader(code, options):
     if options.inner_opcode_tunnel:
         code, opcode_table = tunnel_code_object(
-            code, options.opcode_runtime, options.mcs_opmap_version)
+            code, options.opcode_runtime, options.mcs_opmap_version,
+            getattr(options, 'opcode_document', None))
     else:
         opcode_table = {}
     raw = dumps_code_payload_with_options(code, options, None)

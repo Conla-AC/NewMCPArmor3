@@ -278,14 +278,18 @@ def mt19937_xor(data, seed):
 
 
 def _quarter(state, a, b, c, d):
-    state[a] = (state[a] + state[b]) & 0xFFFFFFFF
-    state[d] = _rotl32(state[d] ^ state[a], 16)
-    state[c] = (state[c] + state[d]) & 0xFFFFFFFF
-    state[b] = _rotl32(state[b] ^ state[c], 12)
-    state[a] = (state[a] + state[b]) & 0xFFFFFFFF
-    state[d] = _rotl32(state[d] ^ state[a], 8)
-    state[c] = (state[c] + state[d]) & 0xFFFFFFFF
-    state[b] = _rotl32(state[b] ^ state[c], 7)
+    # Work on four local words; same modular additions/rotations, fewer
+    # Python calls and list lookups. Internal callers use distinct indices.
+    x,y,z,w=state[a],state[b],state[c],state[d]
+    x=(x+y)&0xffffffff;w=(w^x)&0xffffffff
+    w=((w<<16)|(w>>16))&0xffffffff
+    z=(z+w)&0xffffffff;y=(y^z)&0xffffffff
+    y=((y<<12)|(y>>20))&0xffffffff
+    x=(x+y)&0xffffffff;w=(w^x)&0xffffffff
+    w=((w<<8)|(w>>24))&0xffffffff
+    z=(z+w)&0xffffffff;y=(y^z)&0xffffffff
+    y=((y<<7)|(y>>25))&0xffffffff
+    state[a],state[b],state[c],state[d]=x,y,z,w
 
 
 def _chacha_block(key_words, counter, nonce_words, rounds):
@@ -337,8 +341,9 @@ def hchacha20(key, nonce16):
 
 
 def _xor_bytes(a, b):
-    out = [_byte_at(a, i) ^ _byte_at(b, i) for i in range(len(a))]
-    return _join_bytes(out)
+    left,right=bytearray(a),bytearray(b)
+    out=bytearray(x ^ right[i] for i,x in enumerate(left))
+    return bytes(out) if _IS_PY3 else str(out)
 
 
 def chacha20_xor(key, nonce12, counter, data, rounds):

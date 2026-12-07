@@ -1,7 +1,14 @@
 # -*- coding: utf-8 -*-
 """Recovered ZKM presets, separate from UI widget state."""
 
-AST_CHECKS = [('global_rename', 'globally rename identifiers', '全局名称重命名'),
+from MCP_Armor_Src.ast_obf.PresetUtils.registry import DEFAULTS, get_preset
+
+AST_CHECKS = [('string_table', 'Encrypted string table', '\u5bc6\u6587\u5b57\u7b26\u4e32\u8868'),
+ ('string_cross_key', 'Cross-string ciphertext keys', '\u8de8\u5b57\u7b26\u4e32\u5bc6\u94a5\uff08\u81ea\u52a8\u542f\u7528\u5bc6\u6587\u8868\uff09'),
+ ('reference_writes', 'Encrypted field writes / deletes', '\u5b57\u6bb5\u5199\u5165\u4e0e\u5220\u9664\u5f15\u7528\u6df7\u6dc6'),
+ ('semantic_replace', 'Semantic replacement', '\u8bed\u4e49\u7b49\u4ef7\u66ff\u6362'),
+ ('dead_code', 'Dead code projection', '\u6b7b\u4ee3\u7801\u6295\u5c04'),
+ ('global_rename', 'globally rename identifiers', '全局名称重命名'),
  ('module_rename', 'rename modules / folders', '文件与文件夹重命名'),
  ('function_split', 'split functions / classes', '函数 / 类分割'),
  ('string_split', 'split string literals', '字符串分割'),
@@ -114,7 +121,8 @@ BYTE_DEFAULTS = {'low': {'flow_ratio': 25,
           'slot_mirage': True,
           'strategy_variation': True}}
 
-VM_CHECKS = [('vm_ir', 'VM-IR', 'VM-IR'), ('vm_extension', 'VM extension', 'VM 拓展')]
+VM_CHECKS = [('vm_enabled', 'AST VM', 'AST VM')]
+from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import DEFAULTS as BC_DEFAULTS, PRESETS as BC_PRESETS
 
 def split_patterns(value):
     import re
@@ -125,6 +133,12 @@ def split_patterns(value):
 
 def default_settings():
     result = {key: False for key, _, _ in AST_CHECKS + BYTE_CHECKS + ADVANCED_BYTE_CHECKS + VM_CHECKS}
+    result.update(DEFAULTS)
+    result['ast_preset'] = 'none'
+    result['bytecode_preset'] = 'none'
+    for key,value in BC_DEFAULTS.items():
+        result['bc_'+key] = '; '.join(value) if isinstance(value,list) else value
+    result.update(vm_superops=True,vm_handler_variants=True,vm_register_banks=True,vm_schedule=True,vm_call_bridges=True,vm_dispatch='auto',vm_opcode_file='',vm_report_file='')
     result.update(AST_DEFAULTS['medium'])
     result.update(BYTE_DEFAULTS['medium'])
     result.update(ast_level='medium', bytecode_level='medium', vm_ratio=15,
@@ -145,9 +159,51 @@ def default_settings():
 
 
 def default_other():
-    return dict(loader_mode='cpickle', loader_dialect='auto', loader_vm=False, debug=False,
+    return dict(target_python='2.7.18', runtime_mode='bundled', python38='', loader_mode='cpickle', loader_dialect='auto', loader_vm=False, debug=False,
                 output_date='2012-03-15', clean_output=True,
                 log_enabled=True, no_bytecode_obf=False, opcode_replacement=True,
-                mcs_opmap_version=1, anti_debug=False, write_rename_mapping=True,
+                mcs_opmap_version=1, opcode_file='', anti_debug=False, write_rename_mapping=True,
                 exclude='modMain.py; config.py; __init__.py',
                 ast_exclude='', source_only='', module_rename_exclude='modMain.py; config.py; __init__.py')
+
+
+def apply_ast_preset(settings, name):
+    """Return new settings; a named preset never alters bytecode controls."""
+    result = dict(settings)
+    values = get_preset(name)
+    values = dict(values if name != 'none' else DEFAULTS)
+    if 'vm_extension' in values:
+        values['vm_enabled'] = values.pop('vm_extension')
+    result.update(values)
+    result['ast_preset'] = name
+    if name != 'none' and result.get('ast_level') == 'off':
+        result['ast_level'] = 'high'
+    return result
+
+
+def migrate_vm_settings(values):
+    """Canonical VM input wins; old full/IR configs migrate to 100% coverage."""
+    values = dict(values)
+    def enabled(value):
+        return value.strip().lower() in ('1','true','yes','on') if isinstance(value,str) else bool(value)
+    if 'vm_enabled' not in values:
+        if 'vm' in values:
+            values['vm_enabled'] = enabled(values['vm'])
+        elif any(k in values for k in ('vm_ir','vm_extension','vm_full')):
+            values['vm_enabled'] = any(enabled(values.get(k)) for k in ('vm_ir','vm_extension','vm_full'))
+    if enabled(values.get('vm_ir')) or enabled(values.get('vm_full')):
+        values.update(vm_ratio=100,vm_min_ops=1,vm_max_ops=max(2000,int(values.get('vm_max_ops',2000))),
+                      vm_max_functions=0,vm_allow_loops=True)
+    for key in ('vm','vm_ir','vm_extension','vm_full'):
+        values.pop(key,None)
+    return values
+
+
+def apply_bytecode_preset(settings, name):
+    if name not in BC_PRESETS:raise ValueError('unknown bytecode preset: '+name)
+    result=dict(settings)
+    values=dict(BC_DEFAULTS);values.update(BC_PRESETS[name])
+    for key,value in values.items():
+        result['bc_'+key]='; '.join(value) if isinstance(value,list) else value
+    result['bytecode_preset']=name
+    return result

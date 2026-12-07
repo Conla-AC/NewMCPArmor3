@@ -24,7 +24,7 @@ def find_behavior_pack_uuid(start_path, max_depth=12):
                     raw = handle.read()
                 finally:
                     handle.close()
-                if raw.startswith('\xef\xbb\xbf'):
+                if raw.startswith(b'\xef\xbb\xbf'):
                     raw = raw[3:]
                 data = json.loads(raw.decode('utf-8'))
                 value = data.get('header', {}).get('uuid', '')

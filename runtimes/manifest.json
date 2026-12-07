@@ -1,0 +1,96 @@
+{
+  "format": "MCPARMOR_RUNTIME_PACK_1",
+  "platform": "windows-x64",
+  "targets": {
+    "2.7.18": {
+      "executable": "runtimes/windows-x64/cpython-2.7.18/python.exe",
+      "files": {
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_bsddb.pyd": "465508801df0314671979e5afc91a830b57440d2e5ab79d6089c056635b92c86",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_ctypes.pyd": "a93e3bfe62afa5062c6257a7f347d715af346ac3aec7999b8d86a9f2580ec176",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_elementtree.pyd": "099f356f4e009ef551f483eb009d39516d49e924c93b365e1f759f2686a6d8a8",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_hashlib.pyd": "cda9a6478417629cb40809aad57bd5a884f183333506d00008d16e47368fd633",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_msi.pyd": "c08de3fd442849b637744dac15c64cb85ef858d29af107c2fc1d38eea6914748",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_multiprocessing.pyd": "1b9dc884ebb3d5e2c21434a6d0ac7831bfacda400f4e71d0250cd38dc113fe37",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_socket.pyd": "a75aa54781de3c97f5b4c2e0389d5ad39602cda6fcd5a3810667a4cf24f4286a",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_sqlite3.pyd": "3ee50100a9d26b8d08b47cac0a249ed155038053c45c3f7e1394a93b04c2983f",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/_ssl.pyd": "2c4cb4459c37a2152698e19f27350a7dbf56c51509689b1d7a65c60fb5a75751",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/bz2.pyd": "985902e0813564981059c2f57282614f5a907dc3df0273ba7bef2ad64123c921",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/pyexpat.pyd": "24b321a24c67b6afb095f9bdc38ff1ecf74e95b59928fa36e6011c2fc37e4b96",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/select.pyd": "417ecb5fe0caf271ae53fd9132f4a6d50cb5304d586548f964a546cd5858f347",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/sqlite3.dll": "2e6b3cf881b2632e6804204decae585775b321f233d2985f08eb451356b1cb4a",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/unicodedata.pyd": "45edce458a292465d784e07a3ffd46580aab0a4f925c40704bc45a60325e7537",
+        "runtimes/windows-x64/cpython-2.7.18/DLLs/winsound.pyd": "40dfcae26b2f116209b99548e751b1959ddaeb7090c6a6a615dbc8cc80d0e424",
+        "runtimes/windows-x64/cpython-2.7.18/LICENSE.txt": "51764351ec85dddada0e539de3c510a2c52864e53867bbc4fec0b5452acc2adb",
+        "runtimes/windows-x64/cpython-2.7.18/Microsoft.VC90.CRT.manifest": "088cd114a35aa0030f8ac809402c7c22c708f7f58e615ec41785d7e33cb5c87b",
+        "runtimes/windows-x64/cpython-2.7.18/msvcr90.dll": "93f30d067897dba001b9f7ada68c1c50b1de40a8ed9f34905af43537009a0aa6",
+        "runtimes/windows-x64/cpython-2.7.18/python.exe": "9856aeb5a4cfcd3e768ae183cbb330bfdcf1a2fe4c9634bb1a59ba53047f43a4",
+        "runtimes/windows-x64/cpython-2.7.18/python27.dll": "5845edc96b8a12626f2752518d5aa80113ce4e075b41ceb53bad701fd939b0b0",
+        "runtimes/windows-x64/cpython-2.7.18/python27.zip": "dd7261f1b01cb6a9f2983bbcb76171debf7639fca4b0ed03a3808f895f0e611f"
+      },
+      "magic": [
+        3,
+        243,
+        13,
+        10
+      ],
+      "provenance": "C:\\Python27_64",
+      "version": [
+        2,
+        7,
+        18
+      ]
+    },
+    "3.8.x": {
+      "executable": "runtimes/windows-x64/cpython-3.8.10/python.exe",
+      "files": {
+        "runtimes/windows-x64/cpython-3.8.10/LICENSE.txt": "f830ec5b33c5ce41bf667d7fb4e395c5ee6fe20a108baebc99be565f0ef0907d",
+        "runtimes/windows-x64/cpython-3.8.10/_asyncio.pyd": "6e25aa5931f175b971dfd05aab7a24cef29edd8f4b524341c414d0577c07a200",
+        "runtimes/windows-x64/cpython-3.8.10/_bz2.pyd": "ce4ef8ed1e72c1d3a6082d500a17a009eb6e8ed15022bf3b68a22291858feced",
+        "runtimes/windows-x64/cpython-3.8.10/_ctypes.pyd": "820e840759eed12e19f3c485fd819b065b49d9dc704ae3599a63077416d63324",
+        "runtimes/windows-x64/cpython-3.8.10/_decimal.pyd": "30eea56a4d1dd78f9d65fcb6168ab189cfa8098c38aad47ee770756a056749ca",
+        "runtimes/windows-x64/cpython-3.8.10/_elementtree.pyd": "00d68d3879ab410601e7e8fb2348d4995cec2ee78b3a07ea59520d35f9953bb4",
+        "runtimes/windows-x64/cpython-3.8.10/_hashlib.pyd": "a30cf1a40e0b09610e34be187f1396ac5a44dcfb27bc7ff9b450d1318b694c1b",
+        "runtimes/windows-x64/cpython-3.8.10/_lzma.pyd": "9209ccc60115727b192bf7771551040ca6fdd50f9bf8c3d2eacbfd424e8245e4",
+        "runtimes/windows-x64/cpython-3.8.10/_msi.pyd": "52f3adf011b2e6da14e0ae5d13637d35f98951d0c0077d3b4a70ed514dc68b6b",
+        "runtimes/windows-x64/cpython-3.8.10/_multiprocessing.pyd": "54c28dcf2f2a72fc854f49c76fb021bbf2b53675fe5b5ed021c61efe9467197b",
+        "runtimes/windows-x64/cpython-3.8.10/_overlapped.pyd": "5f92c163b9fe6abb0f8b106a972f6a86f84271b2e32c67f95737387c85719837",
+        "runtimes/windows-x64/cpython-3.8.10/_queue.pyd": "67e4e888559ea2c62ff267b58d7a7e95c2ec361703b5aa232aa8b2a1f96a2051",
+        "runtimes/windows-x64/cpython-3.8.10/_socket.pyd": "87832a3b89e2ada8f704a8f066013660d591d9ce01ce901cc57a3b973f0858ba",
+        "runtimes/windows-x64/cpython-3.8.10/_sqlite3.pyd": "9ae23d679a929d47b252ce14c9b2763a2913bbf17b0f52a8fd4b47aba0def0a2",
+        "runtimes/windows-x64/cpython-3.8.10/_ssl.pyd": "0a721fc230eca278a69a2006e13dfa00e698274281378d4df35227e1f68ea3e0",
+        "runtimes/windows-x64/cpython-3.8.10/libcrypto-1_1.dll": "296426e7ce11bc3d1cfa9f2aeb42f60c974da4af3b3efbeb0ba40e92e5299fdf",
+        "runtimes/windows-x64/cpython-3.8.10/libffi-7.dll": "f60dd9f2fcbd495674dfc1555effb710eb081fc7d4cae5fa58c438ab50405081",
+        "runtimes/windows-x64/cpython-3.8.10/libssl-1_1.dll": "fddd0da02dcd41786e9aa04ba17ba391ce39dae6b1f54cfa1e2bb55bc753fce9",
+        "runtimes/windows-x64/cpython-3.8.10/pyexpat.pyd": "5caf51f12406bdb980db1361fab79c51be8cac0a2a0071a083adf4d84f423e95",
+        "runtimes/windows-x64/cpython-3.8.10/python.exe": "5275c42f7359fa2c7ec473be3240e57d5ce5b9301a26bd2e98e89bb9db074581",
+        "runtimes/windows-x64/cpython-3.8.10/python3.dll": "074b06ae1d0a0b5c26f0ce097c91e2f24a5d38b279849115495fc40c6c10117e",
+        "runtimes/windows-x64/cpython-3.8.10/python38._pth": "df1f2a305dea16f99a05fffe0cb5fabf453aae7ab8924f7bd6cc440719e2e966",
+        "runtimes/windows-x64/cpython-3.8.10/python38.dll": "2f3e368f5bcc1dda5e951682008a509751e6395f7328fd0f02c4e1a11f67c128",
+        "runtimes/windows-x64/cpython-3.8.10/python38.zip": "613e0d63b54ed995273eda446eb09e51066e486f1e72b94f1c338a83dca3a021",
+        "runtimes/windows-x64/cpython-3.8.10/pythonw.exe": "a409db42d754c311d19921fbbf458c1abadc5142330cdb7f3c6016e97fa1116d",
+        "runtimes/windows-x64/cpython-3.8.10/select.pyd": "fcc2e09a2355a5546922874fb4cac92ee00a33c0ed6adbc440d128d1e9f4ec28",
+        "runtimes/windows-x64/cpython-3.8.10/sqlite3.dll": "53aa551e62267b887017a95fe14a610c2bb3b53c4be62ddc4dc3548df3720a68",
+        "runtimes/windows-x64/cpython-3.8.10/unicodedata.pyd": "d8091e62c74e1b2b648086f778c3c41ce01f09661a75ea207d3fea2cf26a8762",
+        "runtimes/windows-x64/cpython-3.8.10/vcruntime140.dll": "92d50f7c4055718812cd3d823aa2821d6718eb55d2ab2bac55c2e47260c25a76",
+        "runtimes/windows-x64/cpython-3.8.10/vcruntime140_1.dll": "922124ba0821aa864a0261ed88bd25f8e40f94c24d00d389e23cd9ab2bfc6ba4",
+        "runtimes/windows-x64/cpython-3.8.10/winsound.pyd": "2ee475dc2325dd8e5784e799a98cb3cdd3f3e2ad808aae04d4efaf36e48b6c41"
+      },
+      "magic": [
+        85,
+        13,
+        13,
+        10
+      ],
+      "provenance": "D:\\MCPArmor_plus\\.artifacts\\py38_compat_20261207\\interpreters\\python3810",
+      "version": [
+        3,
+        8,
+        10
+      ]
+    }
+  },
+  "worker": {
+    "archive": "runtimes/mcparmor_worker.zip",
+    "sha256": "2dc40477e50dc11e23573247da31d7f1f0717afeef7f07893f640b9efa9bc65c"
+  }
+}

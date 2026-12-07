@@ -12,6 +12,17 @@ class Options(object):
 
 
 def merge_options(args):
+    from MCP_Armor_Src.ast_obf.PresetUtils.registry import expand_args
+    args = expand_args(args)
+    from MCP_Armor_Src.compat.targets import normalize_target
+    selected_target=normalize_target(getattr(args,'target_python',None))
+    if selected_target=='3.8.x':
+        provided=getattr(args,'_provided_options',set())
+        if args.opcode_runtime=='mcs' and 'opcode_runtime' in provided:
+            raise ValueError('NetEase 2.7 opcode map cannot target CPython 3.8; select opcode_runtime: std')
+        args.opcode_runtime='std'
+    from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import from_args
+    bytecode_hardening = from_args(args)
     # The UI's lightweight YAML writer may serialize an unset preset as
     # ``None`` (capitalized) while the CLI parser uses ``none``.  Normalize
     # both forms before indexing the preset table so a saved run_config.yml
@@ -27,6 +38,23 @@ def merge_options(args):
         raise ValueError('unknown preset: %s' % preset_name)
     preset = PRESETS[preset_name].copy()
     opts = Options()
+    opts.runtime_mode=getattr(args,'runtime_mode','bundled')
+    if opts.runtime_mode not in ('bundled','external'):raise ValueError('unknown runtime mode')
+    opts.target_python=selected_target
+    opts.python38=getattr(args,'python38',None)
+    opts.bytecode_hardening = bytecode_hardening
+    opts.bytecode_preset = getattr(args, 'bytecode_preset', 'none')
+    opts.ast_advanced = args.ast_advanced
+    opts.ast_preset = getattr(args, 'ast_preset', 'none')
+    opts.opcode_file = getattr(args, 'opcode_file', None)
+    opts.opcode_document = None
+    if opts.opcode_file:
+        from MCP_Armor_Src.opcodes.package import load_package, mapping_from_document
+        opts.opcode_document = load_package(opts.opcode_file)
+        mapping_from_document(opts.opcode_document, args.opcode_runtime)
+        expected_python='3.8' if selected_target=='3.8.x' else '2.7'
+        if opts.opcode_document['python']!=expected_python:
+            raise ValueError('opcode package Python ABI mismatch: %s != %s' % (opts.opcode_document['python'],expected_python))
     for name, value in list(preset.items()):
         setattr(opts, name, value)
     opts.debug = bool(args.debug)
@@ -169,6 +197,7 @@ def merge_options(args):
     opts.bytecode_flow_block_shuffle_ratio = max(0, min(100, int(args.bytecode_flow_block_shuffle_ratio or 0)))
     opts.bytecode_flow_block_shuffle_max_blocks = max(2, min(512, int(args.bytecode_flow_block_shuffle_max_blocks or 0)))
     opts.bytecode_strategy_variation = args.bytecode_strategy_variation
+    opts.bytecode_strategy_rotation = bool(getattr(args,'bytecode_strategy_rotation',False))
     opts.bytecode_strategy_seed = args.bytecode_strategy_seed
     opts.bytecode_delayed_const_access = args.bytecode_delayed_const_access
     opts.bytecode_delayed_const_limit = args.bytecode_delayed_const_limit
@@ -230,21 +259,16 @@ def merge_options(args):
     opts.source_comment_noise_count = args.source_comment_noise_count
     opts.source_dead_flow = args.source_dead_flow
     opts.source_dead_flow_blocks = args.source_dead_flow_blocks
-    # Keep the two VM classes independently addressable. VM-IR selects the
-    # full coverage profile; VM extension retains the older selective wrapper
-    # and may be combined with VM-IR to keep its carrier extensions enabled.
-    opts.source_vm_ir = bool(getattr(args, 'source_vm_ir', False))
-    opts.source_vm_extension = bool(
-        getattr(args, 'source_vm_extension', False) or args.source_vm)
-    opts.source_vm_full = bool(args.source_vm_full or opts.source_vm_ir)
-    # VM-IR/extension are explicit AST-layer switches. Never infer them from
-    # bytecode settings or stale preset state; a false value must stay false.
-    if not bool(getattr(args, 'source_vm_ir', False)):
-        opts.source_vm_ir = False
-    if not bool(getattr(args, 'source_vm_extension', False)) and not bool(getattr(args, 'source_vm', False)):
-        opts.source_vm_extension = False
-    opts.source_vm_full = bool(getattr(args, 'source_vm_full', False) or opts.source_vm_ir)
-    opts.source_vm = bool(opts.source_vm_extension or opts.source_vm_full)
+    # One AST VM engine. Old IR/full/extension flags remain input aliases.
+    explicit_off = ('source_vm' in getattr(args, '_provided_options', set()) and not args.source_vm)
+    opts.source_vm_full = bool(not explicit_off and (
+        args.source_vm_full or getattr(args, 'source_vm_ir', False)))
+    opts.source_vm = bool(not explicit_off and (
+        args.source_vm or getattr(args, 'source_vm_extension', False) or opts.source_vm_full))
+    opts.source_vm_extension = opts.source_vm  # compatibility for older integrations
+    opts.source_vm_ir = opts.source_vm_full
+    opts.source_vm_profile = dict((key, getattr(args,'source_vm_'+key,True)) for key in ('superops', 'handler_variants', 'register_banks', 'schedule', 'call_bridges'))
+    opts.source_vm_profile.update(dispatch=getattr(args,'source_vm_dispatch','auto'), opcode_file=getattr(args,'source_vm_opcode_file',''), report_file=getattr(args,'source_vm_report_file',''))
     opts.source_vm_ratio = max(0, min(100, int(args.source_vm_ratio or 0)))
     opts.source_vm_min_ops = max(1, int(args.source_vm_min_ops or 1))
     opts.source_vm_max_ops = max(opts.source_vm_min_ops, int(args.source_vm_max_ops or opts.source_vm_min_ops))
@@ -253,7 +277,7 @@ def merge_options(args):
     opts.source_vm_exclude = args.source_vm_exclude or []
     opts.source_vm_allow_loops = bool(args.source_vm_allow_loops)
     opts.source_vm_debug = bool(args.source_vm_debug or opts.debug)
-    opts.source_flow_hardening = bool(args.source_flow_hardening)
+    opts.source_flow_hardening = bool(args.source_flow_hardening and not explicit_off)
     if opts.source_flow_hardening:
         opts.source_vm = True
     opts.source_project_analysis = bool(
@@ -399,6 +423,8 @@ def merge_options(args):
     opts.inner_opcode_tunnel = args.inner_opcode_tunnel
     opts.opcode_runtime = args.opcode_runtime
     opts.mcs_opmap_version = args.mcs_opmap_version
+    if opts.opcode_replacement and opts.opcode_runtime == 'mcs':
+        opts.loader_mode = 'netease-func'
     if opts.compact_cpickle_loader:
         # The same compact cPickle outer loader supports two execution targets:
         # NetEase receives its mapped bytecode directly, while native Python
@@ -406,7 +432,7 @@ def merge_options(args):
         # no generic runtime opcode restoration table, so STD replacement is
         # deliberately disabled instead of emitting a CodeType that crashes
         # the interpreter with STATUS_ACCESS_VIOLATION/illegal instruction.
-        if opts.opcode_runtime == 'mcs':
+        if opts.opcode_runtime == 'mcs' and opts.opcode_replacement:
             opts.loader_mode = 'netease-func'
             opts.opcode_replacement = True
             opts.mcs_opmap_version = 1
@@ -420,7 +446,7 @@ def merge_options(args):
         opts.runtime_opcode_layer = False
         opts.per_code_runtime_opcode = False
         opts.inner_opcode_tunnel = False
-    if (opts.source_global_rename or opts.source_linearize_calls or opts.source_schedule or opts.source_dead_flow or opts.source_vm or opts.control_flow_flatten or
+    if (opts.ast_advanced['semantic_replace'] or opts.ast_advanced['dead_code'] or opts.source_global_rename or opts.source_linearize_calls or opts.source_schedule or opts.source_dead_flow or opts.source_vm or opts.control_flow_flatten or
             opts.source_string_split or opts.source_string_xor or
             opts.source_string_hash_compare or opts.source_constant_pool or
             opts.source_constant_rewrite or opts.source_exception_shell or opts.source_parenthesis_noise or

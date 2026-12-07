@@ -6,7 +6,10 @@ import types
 import unittest
 from unittest.mock import patch
 
-from MCP_Armor_Src.ast_obf.global_rename import apply_global_rename, build_global_rename_project
+from MCP_Armor_Src.ast_obf.RenameTransfer.global_rename import (
+    apply_global_rename,
+    build_global_rename_project,
+)
 
 
 class RenameSemantics(unittest.TestCase):

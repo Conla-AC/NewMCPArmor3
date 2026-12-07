@@ -1,0 +1,34 @@
+{
+  "before": {
+    "command": [
+      "C:\\Python27_64\\python.exe",
+      "D:\\MCPArmor_plus\\examples\\ast_furious\\before.py"
+    ],
+    "exit": 0,
+    "stdout": "MCPArmor Store | total=216 | free shipping\r\nMCPArmor Store | total=100 | standard shipping\r\n",
+    "stderr": "",
+    "bytes": 568,
+    "sha256": "693c0947b9ab9521a8099eb5c2427ca61e654b8a10c4d6ba1acd0bf2de6b93ee"
+  },
+  "after": {
+    "command": [
+      "C:\\Python27_64\\python.exe",
+      "D:\\MCPArmor_plus\\examples\\ast_furious\\after.py"
+    ],
+    "exit": 0,
+    "stdout": "MCPArmor Store | total=216 | free shipping\r\nMCPArmor Store | total=100 | standard shipping\r\n",
+    "stderr": "",
+    "bytes": 52501,
+    "sha256": "c2f731c789f294859238fe854e7abf385cfbb1cffab3192e0ee44cdcc7a72cc5"
+  },
+  "rollback": {
+    "command": [
+      "C:\\Python27_64\\python.exe",
+      "D:\\MCPArmor_plus\\examples\\ast_furious\\rollback_probe.py"
+    ],
+    "exit": 0,
+    "stdout": "MCPArmor Store | total=216 | free shipping\r\nMCPArmor Store | total=100 | standard shipping\r\n",
+    "stderr": "",
+    "sha256": "693c0947b9ab9521a8099eb5c2427ca61e654b8a10c4d6ba1acd0bf2de6b93ee"
+  }
+}

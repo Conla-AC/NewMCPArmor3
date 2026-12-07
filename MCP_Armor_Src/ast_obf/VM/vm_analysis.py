@@ -3,8 +3,9 @@
 
 
 import ast
+from MCP_Armor_Src.ast_obf.traversal import FastNodeVisitor, FastNodeTransformer
 
-from MCP_Armor_Src.ast_obf.dead_flow import (
+from MCP_Armor_Src.ast_obf.FlowTransfer.dead_flow import (
     SOURCE_VM_BINOPS,
     SOURCE_VM_CMPOPS,
     SOURCE_VM_INPLACEOPS,
@@ -12,7 +13,7 @@ from MCP_Armor_Src.ast_obf.dead_flow import (
 )
 
 
-class SourceVMGlobalCollector(ast.NodeVisitor):
+class SourceVMGlobalCollector(FastNodeVisitor):
     def __init__(self):
         self.names = set()
 
@@ -29,7 +30,7 @@ class SourceVMGlobalCollector(ast.NodeVisitor):
         return
 
 
-class SourceVMLocalCollector(ast.NodeVisitor):
+class SourceVMLocalCollector(FastNodeVisitor):
     def __init__(self, args, global_names=None):
         self.names = []
         self.seen = set()
@@ -68,7 +69,7 @@ class SourceVMLocalCollector(ast.NodeVisitor):
         return
 
 
-class SourceVMEligibility(ast.NodeVisitor):
+class SourceVMEligibility(FastNodeVisitor):
     SAFE_STMTS = (ast.Assign, ast.AugAssign, ast.Expr, ast.If, ast.Return, ast.Pass)
     SAFE_EXPRS = (
         ast.Name, ast.Num, ast.Str, ast.BinOp, ast.UnaryOp, ast.BoolOp,
@@ -282,7 +283,7 @@ class SourceVMEligibility(ast.NodeVisitor):
         # Python performs class-name mangling for ``self.__private`` during
         # compilation. The VM ATTR instruction uses getattr with the literal
         # spelling and would bypass that transformation.
-        if node.attr.startswith('__'):
+        if node.attr.startswith('__') and not node.attr.endswith('__'):
             self.reject('private-attribute')
             return
         self.generic_visit(node)
@@ -334,7 +335,7 @@ class SourceVMCompiler(object):
         argument_names = [
             (item.arg if hasattr(item, 'arg') else
              (item.id if hasattr(item, 'id') else item))
-            for item in node.args.args
+            for item in (list(getattr(node.args,'posonlyargs',[]))+list(node.args.args)+list(getattr(node.args,'kwonlyargs',[])))
         ]
         if node.args.vararg:
             argument_names.append(
@@ -462,15 +463,30 @@ class SourceVMCompiler(object):
             return target
         if isinstance(node, ast.Call):
             func = self.compile_expr(node.func)
-            args = [self.compile_expr(item) for item in node.args]
-            target = self.new_reg()
             starargs = getattr(node, 'starargs', None)
             kwargs = getattr(node, 'kwargs', None)
-            if node.keywords or starargs is not None or kwargs is not None:
-                pairs = []
-                for keyword in node.keywords:
+            positional=list(node.args)
+            keywords=list(node.keywords)
+            python3=hasattr(ast,'Starred')
+            if python3:
+                stars=[(index,item.value) for index,item in enumerate(positional) if isinstance(item,ast.Starred)]
+                expanded=[(index,item.value) for index,item in enumerate(keywords) if item.arg is None]
+                if len(stars)>1 or len(expanded)>1:
+                    raise ValueError('multiple-call-unpack')
+                if stars:
+                    if stars[0][0] != len(positional)-1:raise ValueError('positional-after-star')
+                    starargs=stars[0][1];positional=positional[:-1]
+                if expanded:
+                    if expanded[0][0] != len(keywords)-1:raise ValueError('keyword-after-unpack')
+                    kwargs=expanded[0][1];keywords=keywords[:-1]
+            args = [self.compile_expr(item) for item in positional]
+            star_reg=self.compile_expr(starargs) if python3 and starargs is not None else -1
+            target = self.new_reg()
+            pairs=[]
+            if keywords or starargs is not None or kwargs is not None:
+                for keyword in keywords:
                     pairs.extend([self.add_name(keyword.arg), self.compile_expr(keyword.value)])
-                star_reg = self.compile_expr(starargs) if starargs is not None else -1
+                if not python3:star_reg=self.compile_expr(starargs) if starargs is not None else -1
                 kwargs_reg = self.compile_expr(kwargs) if kwargs is not None else -1
                 plan = (tuple(args), tuple(pairs), star_reg, kwargs_reg)
                 self.emit('CALL_EX', target, func, self.add_plan(plan))
@@ -478,12 +494,9 @@ class SourceVMCompiler(object):
                 self.emit('CALL', target, func, self.add_plan(args))
             self.release_reg(func)
             self.release_regs(args)
-            self.release_regs([pairs[index] for index in range(1, len(pairs), 2)]
-                              if node.keywords else [])
-            if starargs is not None:
-                self.release_reg(star_reg)
-            if kwargs is not None:
-                self.release_reg(kwargs_reg)
+            self.release_regs([pairs[index] for index in range(1, len(pairs), 2)])
+            if starargs is not None:self.release_reg(star_reg)
+            if kwargs is not None:self.release_reg(kwargs_reg)
             return target
         if isinstance(node, (ast.List, ast.Tuple)):
             values = [self.compile_expr(item) for item in node.elts]

@@ -157,6 +157,10 @@ def obfuscate_reserved_generated_identifiers(source):
     """
     if not source:
         return source
+    # Exact negative prefilter: without even a textual candidate, no NAME
+    # token can require replacement. Avoid tokenizing large encoded loaders.
+    if not _RESERVED_GENERATED_IDENTIFIER.search(source):
+        return source
     mapping = {}
     used = set()
     replacements = []
@@ -332,6 +336,24 @@ def roll_data(data, key):
                              for idx, ch in enumerate(data))
 
 
+def _encode_legacy_payload(data, key):
+    """Fuse the legacy XOR/add/rolling-XOR/reverse passes byte-for-byte.
+
+    bytearray iteration yields integers on both Python 2 and 3.  The
+    intermediate values stay modulo 256 exactly as in the separate helpers;
+    neither the payload format nor the generated decoder changes.
+    """
+    key = key if isinstance(key, (bytes, bytearray)) else str(key).encode('latin1')
+    key_values = bytearray(key)
+    key_size = len(key_values)
+    output = bytearray(len(data))
+    last = len(data) - 1
+    for index, value in enumerate(bytearray(data)):
+        key_value = key_values[index % key_size]
+        output[last - index] = (((value ^ key_value) + key_value) & 255) ^ ((key_value + index) & 255)
+    return str(output) if sys.version_info[0] < 3 else bytes(output)
+
+
 def encode_payload(raw, key, level, chacha_key=None):
     if sys.version_info[0] >= 3 and isinstance(raw, str):
         raw = raw.encode('utf-8')
@@ -343,10 +365,7 @@ def encode_payload(raw, key, level, chacha_key=None):
             pass
     ops = [4, 0, 1, 2, 3]
     data = zlib.compress(raw, level)
-    data = xor_data(data, key)
-    data = add_data(data, key)
-    data = roll_data(data, key)
-    data = data[::-1]
+    data = _encode_legacy_payload(data, key)
     if chacha_key:
         # ChaCha is the outermost layer, so the generated decoder restores it
         # before reversing the compact legacy pipeline above.

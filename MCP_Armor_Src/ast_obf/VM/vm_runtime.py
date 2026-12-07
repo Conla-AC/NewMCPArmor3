@@ -3,6 +3,7 @@
 
 
 import ast
+from MCP_Armor_Src.ast_obf.VM.isa import split_operation
 import fnmatch
 import random
 
@@ -23,7 +24,7 @@ def _source_vm_indent(text, width=4):
     return '\n'.join(prefix + line if line else line for line in text.splitlines())
 
 
-def _source_vm_handler_source(op, name, row_slots, namespace_name,
+def _source_vm_base_handler_source(op, name, row_slots, namespace_name,
                               sentinel_name, shift_name, arg_names=None):
     r, x, k, n, p, f = (arg_names or
                          [random_ident() for _ in range(6)])
@@ -103,7 +104,19 @@ except KeyError:
 if %(plan)s[2] >= 0:
     %(args)s.extend(%(r)s[%(plan)s[2]])
 if %(plan)s[3] >= 0:
-    %(kwargs)s.update(%(r)s[%(plan)s[3]])
+    %(items)s = %(r)s[%(plan)s[3]]
+    if __import__('sys').version_info[0] < 3:
+        if not isinstance(%(items)s, dict):
+            raise TypeError('argument after ** must be a dictionary')
+        %(items)s = dict.copy(%(items)s)
+    else:
+        if not hasattr(%(items)s, 'keys'):
+            raise TypeError('argument after ** must be a mapping')
+        %(items)s = dict((%(value)s, %(items)s[%(value)s]) for %(value)s in %(items)s.keys())
+    for %(value)s in %(items)s:
+        if %(value)s in %(kwargs)s:
+            raise TypeError('multiple values for keyword argument')
+        %(kwargs)s[%(value)s] = %(items)s[%(value)s]
 %(r)s[%(x)s[%(A)d]] = %(r)s[%(x)s[%(B)d]](*%(args)s, **%(kwargs)s)''',
         'LIST': '%(r)s[%(x)s[%(A)d]] = [%(r)s[%(value)s] for %(value)s in %(p)s[%(x)s[%(B)d]]]',
         'TUPLE': '%(r)s[%(x)s[%(A)d]] = tuple([%(r)s[%(value)s] for %(value)s in %(p)s[%(x)s[%(B)d]]])',
@@ -165,11 +178,58 @@ except StopIteration:
     for key in ('name', 'builtins', 'plan', 'args', 'kwargs', 'value',
                 'items', 'index', 'lower', 'upper', 'step', 'const_index',
                 'const_value', 'const_key', 'byte', 'offset'):
-        extra[key] = random_ident()
+        if '%(' + key + ')s' in bodies[op]:
+            extra[key] = random_ident()
     values.update(extra)
     body = bodies[op] % values
     return 'def %s(%s, %s, %s, %s, %s, %s):\n%s\n' % (
         name, r, x, k, n, p, f, _source_vm_indent(body))
+
+
+def _source_vm_handler_source(op, name, row_slots, namespace_name,
+                              sentinel_name, shift_name, arg_names=None, invoke_name=None):
+    base, fused, variant = split_operation(op)
+    physical = dict(row_slots)
+    if variant == 2:
+        physical['b'], physical['c'] = physical['c'], physical['b']
+    function = ast.parse(_source_vm_base_handler_source(
+        base, name, physical, namespace_name, sentinel_name, shift_name, arg_names)).body[0]
+    regs = function.args.args[0]
+    regs = getattr(regs, 'arg', getattr(regs, 'id', regs))
+    row = function.args.args[1]
+    row = getattr(row, 'arg', getattr(row, 'id', row))
+    if fused:
+        extra = ast.parse('%s[%s[%d]] = %s[%s[%d]]' % (
+            regs, row, physical['d'], regs, row, physical['a'])).body[0]
+        function.body.append(extra)
+    if variant == 1 or (invoke_name and base in ('CALL','CALL_EX')):
+        class Rewrite(ast.NodeTransformer):
+            def visit_Subscript(self, node):
+                self.generic_visit(node)
+                if (variant == 1 and isinstance(node.ctx,ast.Load) and
+                    isinstance(node.value,ast.Name) and node.value.id == regs):
+                    value = node.slice.value if isinstance(node.slice,ast.Index) else node.slice
+                    return ast.copy_location(ast.Call(func=ast.Attribute(value=node.value,
+                        attr='__getitem__',ctx=ast.Load()),args=[value],keywords=[],
+                        starargs=None,kwargs=None),node)
+                return node
+            def visit_Call(self, node):
+                # Only CALL/CALL_EX's original dynamic callee is bridged;
+                # generated primitive helpers and methods are never rewritten.
+                dynamic = isinstance(node.func,ast.Subscript) and isinstance(node.func.value,ast.Name) and node.func.value.id==regs
+                if dynamic and invoke_name:
+                    star=getattr(node,'starargs',None);kw=getattr(node,'kwargs',None)
+                    if star is None:
+                        stars=[v for v in node.args if isinstance(v,getattr(ast,'Starred',()))]
+                        star=stars[0].value if stars else ast.Tuple(elts=node.args,ctx=ast.Load())
+                    if kw is None:
+                        kwargs=[v.value for v in node.keywords if v.arg is None]
+                        kw=kwargs[0] if kwargs else ast.Dict(keys=[],values=[])
+                    node=ast.Call(func=ast.Name(id=invoke_name,ctx=ast.Load()),
+                                  args=[node.func,star,kw],keywords=[],starargs=None,kwargs=None)
+                return self.generic_visit(node)
+        function=Rewrite().visit(function)
+    return function
 
 
 class _SourceVMRowBinder(ast.NodeTransformer):
@@ -199,7 +259,7 @@ class _SourceVMRowBinder(ast.NodeTransformer):
 
 
 def _source_vm_block_handler(name, instructions, row_slots, namespace_name,
-                             sentinel_name, shift_name):
+                             sentinel_name, shift_name, invoke_name=None):
     regs, consts, names, plans, flow, row = [random_ident() for _ in range(6)]
     shell = ast.parse('def %s(%s, %s, %s, %s, %s):\n    pass\n' % (
         name, regs, consts, names, plans, flow)).body[0]
@@ -212,9 +272,9 @@ def _source_vm_block_handler(name, instructions, row_slots, namespace_name,
         physical = [None] * len(row_slots)
         for key, index in list(row_slots.items()):
             physical[index] = logical[key]
-        operation = ast.parse(_source_vm_handler_source(
+        operation = _source_vm_handler_source(
             op, random_ident(), row_slots, namespace_name, sentinel_name,
-            shift_name, (regs, row, consts, names, plans, flow))).body[0]
+            shift_name, (regs, row, consts, names, plans, flow), invoke_name)
         binder = _SourceVMRowBinder(row, physical)
         body.extend([binder.visit(statement) for statement in operation.body])
         last_next = instruction[6]
@@ -226,14 +286,14 @@ def _source_vm_block_handler(name, instructions, row_slots, namespace_name,
 
 
 def _source_vm_compact_handler(name, operations, tokens, row_slots,
-                               namespace_name, sentinel_name, shift_name):
+                               namespace_name, sentinel_name, shift_name, dispatch='table', invoke_name=None):
     statements = []
     pairs = []
     for operation_name in sorted(operations):
         handler_name = random_ident()
-        operation = ast.parse(_source_vm_handler_source(
+        operation = _source_vm_handler_source(
             operation_name, handler_name, row_slots, namespace_name,
-            sentinel_name, shift_name)).body[0]
+            sentinel_name, shift_name, invoke_name=invoke_name)
         operation._mcp_source_synthetic = True
         statements.append(operation)
         pairs.append((tokens[operation_name], handler_name))
@@ -244,16 +304,42 @@ def _source_vm_compact_handler(name, operations, tokens, row_slots,
                 for token, handler in pairs])
     assignment = ast.Assign(
         targets=[ast.Name(id=name, ctx=ast.Store())], value=mapping)
-    statements.append(assignment)
+    if dispatch == 'table':
+        statements.append(assignment)
+    else:
+        statements.extend(_lookup_source(name,pairs,dispatch))
     return statements
+
+
+def _lookup_source(name, pairs, mode):
+    table=random_ident()
+    argument=random_ident()
+    if mode=='bucket':
+        groups={}
+        for token,handler in pairs: groups.setdefault(token & 15,[]).append((token,handler))
+        values=', '.join('%d: {%s}' % (key, ', '.join('%d: %s' % pair for pair in rows)) for key,rows in sorted(groups.items()))
+        text='%s = {%s}\ndef %s(%s):\n    return %s[%s & 15][%s]\n' % (table,values,name,argument,table,argument,argument)
+    else:
+        def branch(rows,indent):
+            if not rows:return indent+'raise KeyError(%s)\n'%argument
+            n=len(rows)//2;token,handler=rows[n]
+            return (indent+'if %s == %d:\n'%(argument,token)+indent+'    return '+handler+'\n'+
+                    indent+'if %s < %d:\n'%(argument,token)+branch(rows[:n],indent+'    ')+
+                    indent+'else:\n'+branch(rows[n+1:],indent+'    '))
+        text='def %s(%s):\n'%(name,argument)+branch(sorted(pairs),'    ')
+    nodes=ast.parse(text).body
+    for node in nodes:node._mcp_source_synthetic=True
+    return nodes
 
 
 def make_source_vm_runtime(tokens, block_specs, runner_name, decode_name,
                            namespace_name, sentinel_name, payload_slots,
                            row_slots, envelope_name, envelope_open_name,
                            capability_name, capability_token, debug=False,
-                           dotzero_relay=False, compact_ops=None):
+                           dotzero_relay=False, compact_ops=None, dispatch='table', call_bridges=False):
     shift_name = random_ident()
+    bank_name = random_ident()
+    invoke_name = random_ident() if call_bridges else None
     table_name = random_ident()
     table_key_name = random_ident()
     table_key = random.randint(1, 0x7fffffff)
@@ -322,7 +408,8 @@ def make_source_vm_runtime(tokens, block_specs, runner_name, decode_name,
         'P_EXCEPTIONS': payload_slots['exceptions'],
         'P_COMPACT': payload_slots['compact'],
         'P_SINGLE': payload_slots['single'], 'P_FAST': payload_slots['fast'],
-        'P_FLOW': payload_slots['flow'],
+        'P_FLOW': payload_slots['flow'], 'P_BANKS':payload_slots['banks'],
+        'bank_class':bank_name,
         'R_OP': row_slots['op'], 'R_NEXT': row_slots['next'],
     })
     values['row_tuple'] = row_tuple % values
@@ -525,23 +612,22 @@ def %(decode)s(%(payload)s, %(flow)s):
             '%s = %s' % (capability_name, direct), relay, 1)
 
     handler_statements = []
-    compact_assignment = None
+    compact_assignment = []
     if compact_ops:
         compact_statements = _source_vm_compact_handler(
             compact_handler_name, compact_ops, tokens, row_slots,
-            namespace_name, sentinel_name, shift_name)
-        handler_statements.extend(compact_statements[:-1])
-        compact_assignment = compact_statements[-1]
+            namespace_name, sentinel_name, shift_name, dispatch, invoke_name)
+        handler_statements.extend(node for node in compact_statements if isinstance(node,ast.FunctionDef))
+        compact_assignment = [node for node in compact_statements if not isinstance(node,ast.FunctionDef)]
     pairs = []
     for entry_token, instructions in block_specs:
         handler_name = random_ident()
         handler_statements.append(_source_vm_block_handler(
             handler_name, instructions, row_slots, namespace_name, sentinel_name,
-            shift_name))
+            shift_name, invoke_name))
         pairs.append((entry_token ^ table_key, handler_name))
     random.shuffle(handler_statements)
-    if compact_assignment is not None:
-        handler_statements.append(compact_assignment)
+    handler_statements.extend(compact_assignment)
     random.shuffle(pairs)
     source += '\n%s = %d\n%s = {}\n%s = {}\n' % (
         table_key_name, table_key, table_name, route_cache_name)
@@ -748,7 +834,63 @@ def %(runner)s(%(payload)s, %(argv)s, %(gate)s):
             %(flow_source)s = %(flow_target)s
     return None
 ''' % runner_values
-    statements = ast.parse(source).body
+    if dispatch != 'table':
+        source=source.replace('%s[%s[%d]]' % (compact_handler_name,names['values'],row_slots['op']),
+                              '%s(%s[%d])' % (compact_handler_name,names['values'],row_slots['op']))
+    if dispatch != 'table' and pairs:
+        row_lookup=random_ident()
+        helpers_lookup=_lookup_source(row_lookup, [(key,'%s[%d]'%(table_name,key)) for key,_handler in pairs], dispatch)
+        source=source.replace('for %s in %s[%s]:' % (names['candidate'],table_name,names['key']),
+                              'for %s in %s(%s):' % (names['candidate'],row_lookup,names['key']))
+    else: helpers_lookup=[]
+    bank_source = '''class %s(object):
+    def __init__(self, data, maps):
+        self.data=data
+        self.maps=dict(maps)
+        self.current=tuple(range(len(data)))
+        self.token=None
+    def switch(self, token):
+        if token == self.token: return
+        mapping=self.maps.get(token)
+        if mapping is None: return
+        previous=self.data
+        data=[None]*len(previous)
+        for logical, physical in enumerate(mapping):
+            data[physical]=previous[self.current[logical]]
+        self.data=data
+        self.current=mapping
+        self.token=token
+    def __getitem__(self,index):
+        return self.data[self.current[index]]
+    def __setitem__(self,index,value):
+        self.data[self.current[index]]=value
+''' % bank_name
+    helpers=ast.parse(bank_source).body
+    if invoke_name:
+        call_forms=(
+            'return function(*args, **kwargs)',
+            'return function(*(tuple(args[:1]) + tuple(args[1:])), **kwargs)',
+            'arguments=tuple(args)\n    return function(*arguments, **kwargs)')
+        bridge='def %s(function,args,kwargs):\n    %s\n' % (invoke_name,call_forms[('table','tree','bucket').index(dispatch)])
+        helpers.extend(ast.parse(bridge).body)
+    # Initialize physical register banks after binding all public arguments.
+    original='%s = %s[%d]' % (names['consts'],names['payload'],payload_slots['consts'])
+    setup=('if %s[%d]:\n        %s = %s(%s, %s[%d])\n        %s.switch(%s[%d])\n    ' %
+           (names['payload'],payload_slots['banks'],names['regs'],bank_name,names['regs'],
+            names['payload'],payload_slots['banks'],names['regs'],names['payload'],payload_slots['entry']))
+    source=source.replace(original,setup+original,1)
+    # Switch at every target leader, including exception transitions. Exception
+    # registers are addressed logically, so their binding remains unchanged.
+    lines=source.splitlines();out=[]
+    needle='%s = %s[%s]' % (names['expected'],names['flow_map'],names['pc'])
+    for line in lines:
+        out.append(line)
+        if line.strip()==needle:
+            indent=line[:len(line)-len(line.lstrip())]
+            out.extend([indent+'if %s[%d]:' % (names['payload'],payload_slots['banks']),
+                        indent+'    %s.switch(%s)' % (names['regs'],names['pc'])])
+    source='\n'.join(out)+'\n'
+    statements = helpers + ast.parse(source).body + helpers_lookup
     insert_at = len(statements)
     for index, statement in enumerate(statements):
         if isinstance(statement, ast.Assign):
@@ -759,8 +901,14 @@ def %(runner)s(%(payload)s, %(argv)s, %(gate)s):
     statements[insert_at:insert_at] = handler_statements
     if debug:
         statements.append(ast.parse("print('[DEBUG] AST Virtual Runtime Loaded')\n").body[0])
-    for statement in statements:
-        for child in ast.walk(statement):
-            if isinstance(child, (ast.FunctionDef, ast.ClassDef)):
-                child._mcp_source_synthetic = True
+    stack=list(statements)
+    while stack:
+        child=stack.pop()
+        if isinstance(child, (ast.FunctionDef, ast.ClassDef)):
+            child._mcp_source_synthetic = True
+        attrs=child.__dict__
+        for field in child._fields:
+            value=attrs.get(field)
+            if isinstance(value,ast.AST):stack.append(value)
+            elif isinstance(value,list):stack.extend(item for item in value if isinstance(item,ast.AST))
     return statements

@@ -1,0 +1,6 @@
+{
+  "tag": "v3.9.21",
+  "source": "https://raw.githubusercontent.com/python/cpython/v3.9.21/Lib/ast.py",
+  "sha256": "c7a744d71f4a90405eee1520b092f7ddc671a815194393479f170cc2868ae0e6",
+  "purpose": "AST unparser backport for Python 3.8"
+}
