@@ -7,6 +7,9 @@ AST_CHECKS = [('string_table', 'Encrypted string table', '\u5bc6\u6587\u5b57\u7b
  ('string_cross_key', 'Cross-string ciphertext keys', '\u8de8\u5b57\u7b26\u4e32\u5bc6\u94a5\uff08\u81ea\u52a8\u542f\u7528\u5bc6\u6587\u8868\uff09'),
  ('reference_writes', 'Encrypted field writes / deletes', '\u5b57\u6bb5\u5199\u5165\u4e0e\u5220\u9664\u5f15\u7528\u6df7\u6dc6'),
  ('semantic_replace', 'Semantic replacement', '\u8bed\u4e49\u7b49\u4ef7\u66ff\u6362'),
+ ('semantic_integer_encrypt', 'Integer template obfuscation', '\u6574\u6570\u6a21\u677f\u6df7\u6dc6'),
+ ('semantic_boolean_encrypt', 'Bool-preserving template obfuscation', '\u5e03\u5c14\u6a21\u677f\u6df7\u6dc6'),
+ ('semantic_float_encrypt', 'Exact-checked float templates', '\u6d6e\u70b9\u7cbe\u786e\u6a21\u677f'),
  ('dead_code', 'Dead code projection', '\u6b7b\u4ee3\u7801\u6295\u5c04'),
  ('global_rename', 'globally rename identifiers', '全局名称重命名'),
  ('module_rename', 'rename modules / folders', '文件与文件夹重命名'),
@@ -134,6 +137,7 @@ def split_patterns(value):
 def default_settings():
     result = {key: False for key, _, _ in AST_CHECKS + BYTE_CHECKS + ADVANCED_BYTE_CHECKS + VM_CHECKS}
     result.update(DEFAULTS)
+    result['semantic_templates'] = '; '.join(DEFAULTS.get('semantic_templates', ()))
     result['ast_preset'] = 'none'
     result['bytecode_preset'] = 'none'
     for key,value in BC_DEFAULTS.items():
@@ -159,7 +163,7 @@ def default_settings():
 
 
 def default_other():
-    return dict(target_python='2.7.18', runtime_mode='bundled', python38='', loader_mode='cpickle', loader_dialect='auto', loader_vm=False, debug=False,
+    return dict(target_python='2.7.18', runtime_mode='bundled', python38='', python3='', loader_mode='cpickle', loader_dialect='auto', loader_vm=False, debug=False,
                 output_date='2012-03-15', clean_output=True,
                 log_enabled=True, no_bytecode_obf=False, opcode_replacement=True,
                 mcs_opmap_version=1, opcode_file='', anti_debug=False, write_rename_mapping=True,
@@ -172,6 +176,8 @@ def apply_ast_preset(settings, name):
     result = dict(settings)
     values = get_preset(name)
     values = dict(values if name != 'none' else DEFAULTS)
+    if isinstance(values.get('semantic_templates'), (tuple, list)):
+        values['semantic_templates'] = '; '.join(values['semantic_templates'])
     if 'vm_extension' in values:
         values['vm_enabled'] = values.pop('vm_extension')
     result.update(values)

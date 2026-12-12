@@ -26,11 +26,11 @@ from MCP_Armor_Src.utils.progress import parse_progress
 from MCP_Armor_Src.cli.config import read_config_file
 from .dialogs import ScrollDialog
 from .symbol_preview import load_outline, render_outline
-from MCP_Armor_Src.ast_obf.PresetUtils.dead_presets import DEAD_PRESET_NAMES as AST_DEAD_PRESETS
+from MCP_Armor_Src.ast_obf.PresetUtils.dead_code_templates import DEAD_CODE_TEMPLATE_NAMES
 from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import DEAD_PRESET_NAMES as BC_DEAD_PRESETS
 from .settings_state import apply_ast_preset, apply_bytecode_preset, migrate_vm_settings
 from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import PRESET_NAMES as BC_PRESET_NAMES, BOUNDS as BC_BOUNDS, SWITCHES as BC_SWITCHES, DEFAULTS as BC_DEFAULTS
-from MCP_Armor_Src.ast_obf.PresetUtils.registry import PRESET_NAMES, DEFAULTS as AST_ADVANCED_DEFAULTS, BOUNDS as AST_ADVANCED_BOUNDS
+from MCP_Armor_Src.ast_obf.PresetUtils.registry import DEFAULTS as AST_ADVANCED_DEFAULTS, BOUNDS as AST_ADVANCED_BOUNDS
 from .settings_state import (AST_CHECKS, BYTE_CHECKS, ADVANCED_BYTE_CHECKS, VM_CHECKS,
                              AST_DEFAULTS, BYTE_DEFAULTS, default_settings, default_other, split_patterns)
 
@@ -781,11 +781,12 @@ class EasyApp(tk.Tk):
             runtime=data.get('runtime',{}) or {}
             self.other['target_python']=top.get('target_python',runtime.get('target_python','2.7.18'))
             self.other['python38']=top.get('python38',runtime.get('python38',''))
+            self.other['python3']=top.get('python3',runtime.get('python3',''))
             self.other['runtime_mode']=top.get('runtime_mode',runtime.get('runtime_mode','bundled'))
             python27 = top.get('python27', (data.get('runtime', {}) or {}).get('python27', self.python27_path.get()))
         from MCP_Armor_Src.compat.targets import normalize_target
         self.other['target_python']=normalize_target(self.other.get('target_python','2.7.18'))
-        if self.other['target_python']=='3.8.x':target='native'
+        if self.other['target_python']!='2.7.18':target='native'
         self.input_path.set(str(input_path or ''))
         self.output_path.set(str(output_path or ''))
         self.python27_path.set(str(python27 or ''))
@@ -874,17 +875,71 @@ class EasyApp(tk.Tk):
         win.checks(win.body, AST_CHECKS, original, label)
         preset_box = ttk.LabelFrame(win.body, text=label('AST presets / semantic and dead-code budgets', 'AST \u9884\u8bbe / \u8bed\u4e49\u4e0e\u6b7b\u4ee3\u7801\u9884\u7b97'), padding=8)
         preset_box.pack(fill='x', pady=8)
-        win.field(preset_box, 'ast_preset', label('Preset (81 mix variants)', '\u9884\u8bbe\uff0881 \u79cd\u7ec4\u5408\uff09'), original.get('ast_preset', 'none'), PRESET_NAMES)
-        win.field(preset_box,'dead_code_preset',label('Dead code projection preset','\u6b7b\u4ee3\u7801\u6295\u5c04\u9884\u8bbe'),original['dead_code_preset'],AST_DEAD_PRESETS)
+        common_ast_presets = ('none', 'fast', 'balanced', 'strong', 'furious')
+        win.field(preset_box, 'ast_preset', label('Preset','\u9884\u8bbe'), original.get('ast_preset', 'none'), common_ast_presets)
+        win.field(preset_box,'dead_code_preset',label('Dead code projection template ID','\u6b7b\u4ee3\u7801\u6295\u5c04\u6a21\u677f ID'),original['dead_code_preset'])
+        ttk.Label(preset_box,
+                  text=label('%d concrete dead-code templates are available; enter the template ID directly. The catalogue is in ast_obf/PresetUtils/dead_code_templates.py.' % len(DEAD_CODE_TEMPLATE_NAMES),
+                             '\u6b7b\u4ee3\u7801\u5171 %d \u79cd\u5177\u4f53\u6a21\u677f\uff0c\u8bf7\u76f4\u63a5\u8f93\u5165\u6a21\u677f ID\u3002\u76ee\u5f55\u89c1 ast_obf/PresetUtils/dead_code_templates.py' % len(DEAD_CODE_TEMPLATE_NAMES)),
+                  wraplength=550).pack(anchor='w')
+        win.field(preset_box, 'semantic_templates',
+                  label('Semantic templates (semicolon-separated; empty = mixed)',
+                        '\u8bed\u4e49\u6a21\u677f\uff08\u5206\u53f7\u5206\u9694\uff1b\u7559\u7a7a\u4e3a\u6df7\u5408\uff09'),
+                  original.get('semantic_templates', ''))
+        ttk.Label(preset_box,
+                  text=label('Examples: integer_xor_mask; boolean_not_literal; float_neighbor_add. Full catalogs are in the AST template files.',
+                             '\u793a\u4f8b: integer_xor_mask; boolean_not_literal; float_neighbor_add\u3002\u5168\u90e8\u6a21\u677f\u89c1 AST \u6a21\u677f\u6587\u4ef6\u3002'),
+                  wraplength=550).pack(anchor='w')
+        ast_advanced_open = tk.BooleanVar(win, value=False)
+        ast_advanced_toggle = ttk.Checkbutton(
+            preset_box,
+            text=label('Show advanced AST budgets',
+                       '\u663e\u793a\u9ad8\u7ea7 AST \u9884\u7b97\u9009\u9879'),
+            variable=ast_advanced_open)
+        ast_advanced_toggle.pack(anchor='w', pady=(6, 2))
+        ast_advanced = ttk.LabelFrame(
+            preset_box,
+            text=label('Advanced AST budgets', '\u9ad8\u7ea7 AST \u9884\u7b97'),
+            padding=6)
         for key, bounds in AST_ADVANCED_BOUNDS.items():
-            win.field(preset_box, key, key, original[key], bounds=bounds)
+            win.field(ast_advanced, key, key, original[key], bounds=bounds)
+
+        def toggle_ast_advanced():
+            if ast_advanced_open.get():
+                ast_advanced.pack(fill='x', pady=4)
+            else:
+                ast_advanced.pack_forget()
+
+        ast_advanced_toggle.configure(command=toggle_ast_advanced)
+        win.controls['ast_advanced_toggle'] = ast_advanced_toggle
+        win.controls['ast_advanced_frame'] = ast_advanced
+        win.controls['ast_advanced_open'] = ast_advanced_open
         ttk.Label(preset_box, text=label('Furious is opt-in: stronger coverage increases build time and size.', '\u731b\u70c8\u6863\u9700\u624b\u52a8\u9009\u62e9\uff1a\u8986\u76d6\u7387\u63d0\u9ad8\u4f1a\u589e\u52a0\u6784\u5efa\u65f6\u95f4\u548c\u4f53\u79ef\u3002'), wraplength=550).pack(anchor='w')
 
+        def collapsible_frame(parent, key, caption):
+            opened = tk.BooleanVar(win, value=False)
+            toggle = ttk.Checkbutton(parent, text=caption, variable=opened)
+            toggle.pack(anchor='w', pady=(5, 2))
+            content = ttk.Frame(parent)
+
+            def toggle_content():
+                if opened.get():
+                    content.pack(fill='x', pady=3)
+                else:
+                    content.pack_forget()
+
+            toggle.configure(command=toggle_content)
+            win.controls[key + '_toggle'] = toggle
+            win.controls[key + '_frame'] = content
+            win.controls[key + '_open'] = opened
+            return content
+
         strings = ttk.LabelFrame(win.body, text=label('String encryption / splitting', '字符串加密 / 分割'), padding=8); strings.pack(fill='x', pady=8)
+        strings_body = collapsible_frame(strings, 'string_options', label('Show string encryption details', '\u663e\u793a\u5b57\u7b26\u4e32\u52a0\u5bc6\u8be6\u7ec6\u9009\u9879'))
         modes = {'random': label('Dynamic XOR', '动态 XOR'), 'text': label('Text key', '文本密钥'), 'number': label('Byte key', '数值密钥'), 'chacha': '_chacha'}
         hash_modes = {'guard': label('Hash prefilter + exact compare', '哈希预筛选 + 原始比较'), 'hash-only': label('Hash-only (experimental)', '仅哈希（实验）')}
-        win.field(strings, 'string_xor_mode', label('Cipher / key mode', '加密 / 密钥模式'), modes[original['string_xor_mode']], tuple(modes.values()))
-        win.field(strings, 'string_xor_text', label('Text key', '文本密钥'), original['string_xor_text'])
+        win.field(strings_body, 'string_xor_mode', label('Cipher / key mode', '加密 / 密钥模式'), modes[original['string_xor_mode']], tuple(modes.values()))
+        win.field(strings_body, 'string_xor_text', label('Text key', '文本密钥'), original['string_xor_text'])
         for key, en, cn, bounds in (
                 ('string_xor_number', 'Byte key', '数值密钥', (0, 255)),
                 ('string_xor_min_length', 'Minimum length', '最短加密长度', (0, 100000)),
@@ -892,24 +947,25 @@ class EasyApp(tk.Tk):
                 ('string_xor_variants', 'Decoder variants', '解码器变体', (2, 8)),
                 ('string_xor_decoys', 'Decoy variants', '诱饵变体', (0, 8)),
                 ('string_split_parts', 'Split parts', '字符串分割份数', (2, 32))):
-            win.field(strings, key, label(en, cn), original[key], bounds=bounds)
-        win.checks(strings, [
+            win.field(strings_body, key, label(en, cn), original[key], bounds=bounds)
+        win.checks(strings_body, [
             ('string_hash_inline', 'Inline hash at each comparison', '每个比较点内联哈希'),
             ('string_hash_inline_obfuscate', 'Obfuscate inline hash', '混淆内联哈希'),
             ('string_hash_inline_variants', 'Vary inline hash variants', '内联哈希算法变体'),
         ], original, label)
-        win.field(strings, 'string_hash_mode', label('Hash mode', '哈希模式'),
+        win.field(strings_body, 'string_hash_mode', label('Hash mode', '哈希模式'),
                   hash_modes[original['string_hash_mode']], tuple(hash_modes.values()))
         for key, en, cn, bounds in (
                 ('string_hash_min_length', 'Hash minimum length', '哈希最短字符串长度', (1, 100000)),
                 ('string_hash_ratio', 'Hash comparison ratio %', '哈希比较比例 %', (0, 100)),
                 ('string_hash_limit', 'Hash comparison limit', '哈希比较数量上限', (0, 100000))):
-            win.field(strings, key, label(en, cn), original[key], bounds=bounds)
-        win.field(strings, 'string_hash_exclude', label('Hash exclude patterns', '哈希排除规则'), original['string_hash_exclude'])
-        win.checks(strings, [('string_xor_debug', 'String debug', '字符串调试')], original, label)
+            win.field(strings_body, key, label(en, cn), original[key], bounds=bounds)
+        win.field(strings_body, 'string_hash_exclude', label('Hash exclude patterns', '哈希排除规则'), original['string_hash_exclude'])
+        win.checks(strings_body, [('string_xor_debug', 'String debug', '字符串调试')], original, label)
         vm = ttk.LabelFrame(win.body, text='AST VM', padding=8); vm.pack(fill='x', pady=8)
-        win.checks(vm, VM_CHECKS, original, label)
-        ttk.Label(vm, text=label('One VM switch; coverage and dialects remain configurable.', '\u7edf\u4e00 VM \u5f00\u5173\uff1b\u8986\u76d6\u7387\u4e0e\u65b9\u8a00\u6570\u91cf\u53ef\u8c03\u3002'), wraplength=550).pack(anchor='w')
+        vm_body = collapsible_frame(vm, 'vm_options', label('Show AST VM details', '\u663e\u793a AST VM \u8be6\u7ec6\u9009\u9879'))
+        win.checks(vm_body, VM_CHECKS, original, label)
+        ttk.Label(vm_body, text=label('One VM switch; coverage and dialects remain configurable.', '\u7edf\u4e00 VM \u5f00\u5173\uff1b\u8986\u76d6\u7387\u4e0e\u65b9\u8a00\u6570\u91cf\u53ef\u8c03\u3002'), wraplength=550).pack(anchor='w')
         for key, en, cn, bounds in (
                 ('vm_ratio', 'VM selection %', 'VM 选择比例 %', (0, 100)),
                 ('vm_min_ops', 'Minimum operations', '最小操作数', (1, 100000)),
@@ -917,18 +973,18 @@ class EasyApp(tk.Tk):
                 ('vm_max_functions', 'Function limit (0 unlimited)', '函数上限（0 不限）', (0, 100000)),
                 ('vm_dialects', 'VM dialects', 'VM 方言数量', (1, 8)),
                 ('vm_exception_trap_ratio', 'Exception trap %', '异常陷阱比例 %', (0, 100))):
-            win.field(vm, key, label(en, cn), original[key], bounds=bounds)
-        win.field(vm, 'vm_include', label('VM include patterns', 'VM 包含规则'), original['vm_include'])
-        win.field(vm, 'vm_exclude', label('VM exclude patterns', 'VM 排除规则'), original['vm_exclude'])
-        win.checks(vm, [('vm_allow_loops', 'Allow loops', '允许循环'), ('vm_debug', 'VM debug', 'VM 调试'), ('vm_flow_constants', 'Flow-bound constants', '控制流绑定常量')], original, label)
-        win.checks(vm, [('vm_superops','Superoperators','融合超级指令'),
+            win.field(vm_body, key, label(en, cn), original[key], bounds=bounds)
+        win.field(vm_body, 'vm_include', label('VM include patterns', 'VM 包含规则'), original['vm_include'])
+        win.field(vm_body, 'vm_exclude', label('VM exclude patterns', 'VM 排除规则'), original['vm_exclude'])
+        win.checks(vm_body, [('vm_allow_loops', 'Allow loops', '允许循环'), ('vm_debug', 'VM debug', 'VM 调试'), ('vm_flow_constants', 'Flow-bound constants', '控制流绑定常量')], original, label)
+        win.checks(vm_body, [('vm_superops','Superoperators','融合超级指令'),
                         ('vm_handler_variants','Handler variants','处理器变体'),
                         ('vm_register_banks','Register banks','寄存器分组'),
                         ('vm_schedule','Safe scheduling','安全指令调度'),
                         ('vm_call_bridges','Call bridges','调用桥接')], original, label)
-        win.field(vm,'vm_dispatch','VM dispatch',original.get('vm_dispatch','auto'),('auto','table','tree','bucket'))
-        win.field(vm,'vm_opcode_file','VM opcode map (.vmmcp)',original.get('vm_opcode_file',''))
-        win.field(vm,'vm_report_file','VM audit report (.json)',original.get('vm_report_file',''))
+        win.field(vm_body,'vm_dispatch','VM dispatch',original.get('vm_dispatch','auto'),('auto','table','tree','bucket'))
+        win.field(vm_body,'vm_opcode_file','VM opcode map (.vmmcp)',original.get('vm_opcode_file',''))
+        win.field(vm_body,'vm_report_file','VM audit report (.json)',original.get('vm_report_file',''))
         byte = ttk.LabelFrame(win.body, text='ByteCode_Flow', padding=8); byte.pack(fill='x', pady=8)
         win.field(byte, 'flow_ratio', label('Flow density %', '控制流密度 %'), original['flow_ratio'], bounds=(0, 100))
         win.field(byte, 'flow_max_edges', label('Maximum edges', '最大边数'), original['flow_max_edges'], bounds=(1, 12))
@@ -936,6 +992,7 @@ class EasyApp(tk.Tk):
         hard = ttk.LabelFrame(win.body, text=label('Bytecode hardening / poison', '\u5b57\u8282\u7801\u5f3a\u5316 / \u8df3\u8fc7\u533a\u6295\u6bd2'), padding=8)
         hard.pack(fill='x', pady=8)
         win.field(hard, 'bytecode_preset', label('Hardening preset', '\u5f3a\u5316\u9884\u8bbe'), original.get('bytecode_preset','none'), BC_PRESET_NAMES)
+        byte_switches = collapsible_frame(hard, 'bytecode_switches', label('Show individual hardening switches', '\u663e\u793a\u5355\u9879\u5b57\u8282\u7801\u5f3a\u5316\u5f00\u5173'))
         labels = dict(semantic='\u8bed\u4e49\u6a21\u677f', constants='\u5e38\u91cf\u8bbf\u95ee\u591a\u6001', shuffle='\u7d22\u5f15\u8868\u4e71\u5e8f', blocks='\u57fa\u672c\u5757\u91cd\u6392', poison='\u8df3\u8fc7\u533a\u82b1\u6307\u4ee4', invalid='\u975e\u6cd5 opcode\uff08\u5b9e\u9a8c\uff09', watermark='\u8df3\u8fc7\u533a\u6c34\u5370')
         labels.update(runtime_state='运行时状态交织',instruction_schedule='安全指令调度',
                       call_bridges='调用桥接',region_routes='区域路由多态',
@@ -952,14 +1009,14 @@ class EasyApp(tk.Tk):
         # Backend switches can grow independently of display translations. A
         # missing translation must never abort dialog construction and hide
         # Apply / OK / Cancel; retain a readable fallback for future switches.
-        win.checks(hard, [('bc_'+k,k,labels.get(k,k.replace('_',' '))) for k in BC_SWITCHES], original, label)
+        win.checks(byte_switches, [('bc_'+k,k,labels.get(k,k.replace('_',' '))) for k in BC_SWITCHES], original, label)
         win.field(hard,'bc_dead_preset','Bytecode dead-code preset',original['bc_dead_preset'],BC_DEAD_PRESETS)
         for key,bounds in BC_BOUNDS.items():
-            win.field(hard,'bc_'+key,key,original['bc_'+key],bounds=bounds)
-        win.field(hard,'bc_watermark_text',label('Watermark text','\u6c34\u5370\u6587\u5b57'),original['bc_watermark_text'])
-        win.field(hard,'bc_extra_emoji',label('Extra emoji (; separated)','\u989d\u5916\u8868\u60c5\uff08\u5206\u53f7\u5206\u9694\uff09'),original['bc_extra_emoji'])
-        win.field(hard,'bc_exclude',label('Excluded function patterns','\u6392\u9664\u51fd\u6570\u89c4\u5219'),original['bc_exclude'])
-        ttk.Label(hard,text=label('12 built-in emoji. Invalid opcodes stay behind unconditional jumps; test your target runtime.', '\u5185\u7f6e12\u79cd\u8868\u60c5\u3002\u975e\u6cd5\u6307\u4ee4\u4ec5\u5728\u65e0\u6761\u4ef6\u8df3\u8fc7\u533a\uff0c\u8bf7\u5728\u76ee\u6807\u5f15\u64ce\u9a8c\u8bc1\u3002'),wraplength=550).pack(anchor='w')
+            win.field(byte_switches,'bc_'+key,key,original['bc_'+key],bounds=bounds)
+        win.field(byte_switches,'bc_watermark_text',label('Watermark text','\u6c34\u5370\u6587\u5b57'),original['bc_watermark_text'])
+        win.field(byte_switches,'bc_extra_emoji',label('Extra emoji (; separated)','\u989d\u5916\u8868\u60c5\uff08\u5206\u53f7\u5206\u9694\uff09'),original['bc_extra_emoji'])
+        win.field(byte_switches,'bc_exclude',label('Excluded function patterns','\u6392\u9664\u51fd\u6570\u89c4\u5219'),original['bc_exclude'])
+        ttk.Label(byte_switches,text=label('12 built-in emoji. Invalid opcodes stay behind unconditional jumps; test your target runtime.', '\u5185\u7f6e12\u79cd\u8868\u60c5\u3002\u975e\u6cd5\u6307\u4ee4\u4ec5\u5728\u65e0\u6761\u4ef6\u8df3\u8fc7\u533a\uff0c\u8bf7\u5728\u76ee\u6807\u5f15\u64ce\u9a8c\u8bc1\u3002'),wraplength=550).pack(anchor='w')
         def select_bytecode_preset(event=None):
             values=apply_bytecode_preset(original,win.vars['bytecode_preset'].get())
             for key in BC_DEFAULTS:
@@ -1118,14 +1175,19 @@ class EasyApp(tk.Tk):
             try:
                 from MCP_Armor_Src.opcodes.package import load_package
                 document = load_package(path)
-                expected='3.8' if self.other.get('target_python','2.7.18')=='3.8.x' else '2.7'
+                selected=self.other.get('target_python','2.7.18')
+                expected=(selected[:-2] if selected in
+                          ('3.11.x','3.12.x','3.13.x') else
+                          ('3.8' if selected=='3.8.x' else '2.7'))
                 if document['python']!=expected:raise ValueError('Opcode package Python ABI mismatch: '+document['python']+' != '+expected)
+                if expected in ('3.11','3.12','3.13') and document.get('version')!=3:
+                    raise ValueError('CPython '+expected+' requires an OPMCP v3 package')
                 win.vars['opcode_file'].set(path)
                 win.vars['target_mode'].set(target_names['netease' if document['runtime'] == 'mcs' else 'native'])
             except (ValueError, OSError) as exc:
                 messagebox.showerror(APP_TITLE, str(exc), parent=win)
         ttk.Button(win.body, text=label('Browse opcode package', '\u9009\u62e9 Opcode \u6620\u5c04\u5305'), command=browse_opcode).pack(anchor='e')
-        ttk.Label(win.body, text=label('2.7: built-in NetEase V1 when empty. 3.8: use a 3.8 STD package; 2.7 packages are rejected.', '2.7：留空使用内置网易 V1；3.8：使用 3.8 STD 映射包，不接受 2.7 映射包。'), wraplength=540).pack(anchor='w')
+        ttk.Label(win.body, text=label('2.7: built-in NetEase V1 when empty. 3.8: OPMCP v2. 3.11/3.12/3.13: exact-minor OPMCP v3; mismatched ABI maps are rejected.', '2.7\uff1a\u7559\u7a7a\u4f7f\u7528\u5185\u7f6e\u7f51\u6613 V1\u3002 3.8\uff1aOPMCP v2\u3002 3.11/3.12/3.13\uff1a\u4f7f\u7528\u5bf9\u5e94\u5c0f\u7248\u672c\u7684 OPMCP v3\uff1bABI \u4e0d\u5339\u914d\u4f1a\u62d2\u7edd\u3002'), wraplength=540).pack(anchor='w')
         win.field(win.body, 'output_date', label('Output date', '输出日期'), self.other['output_date'])
         if self.other.get('runtime_mode','bundled')=='external':
             win.field(win.body, 'python27', label('External Python 2.7 override (advanced)', '外部 Python 2.7 路径（高级）'), self.python27_path.get())
@@ -1183,26 +1245,45 @@ class EasyApp(tk.Tk):
     def open_target_python(self, on_done=None, on_cancel=None):
         from MCP_Armor_Src.compat.targets import normalize_target, TARGETS
         label=lambda en,cn:cn if self.language=='中文' else en
-        win=ScrollDialog(self,label('Python target version','Python 目标版本'),690,430,on_cancel)
+        win=ScrollDialog(self,label('Python target version','Python \u76ee\u6807\u7248\u672c'),690,520,on_cancel)
         win.field(win.body,'target_python',label('Output Python ABI','输出 Python 版本'),self.other.get('target_python','2.7.18'),TARGETS)
         win.field(win.body,'runtime_mode',label('Build runtime','构建运行时'),self.other.get('runtime_mode','bundled'),('bundled','external'))
-        ttk.Label(win.body,text=label('Bundled (default): offline private workers; no Python installation or path required. Default target: 2.7.18.','bundled（默认）：离线内置 worker，无需安装 Python 或填写路径。默认目标：2.7.18。'),wraplength=610).pack(fill='x',pady=12)
+        runtime_note=ttk.Label(win.body,wraplength=610,justify='left')
+        runtime_note.pack(fill='x',pady=8)
         advanced=ttk.LabelFrame(win.body,text=label('Advanced: external interpreter override only','高级：仅外部运行时模式需要'))
         # Keep the path out of the QLearn default flow. Existing configurations
         # retain their override, but users explicitly opt into external mode.
         win.field(advanced,'python38',label('External CPython 3.8 path','外部 CPython 3.8 路径'),self.other.get('python38',''))
         ttk.Button(advanced,text=label('Browse Python 3.8','浏览 Python 3.8'),command=lambda:win.vars['python38'].set(filedialog.askopenfilename(parent=win,filetypes=[('Python','*.exe')]) or win.vars['python38'].get())).pack(anchor='e')
+        win.field(advanced,'python3',label('External CPython 3.11/3.12/3.13 path','\u5916\u90e8 CPython 3.11/3.12/3.13 \u8def\u5f84'),self.other.get('python3',''))
+        ttk.Button(advanced,text=label('Browse native Python 3 interpreter','\u6d4f\u89c8 Python 3 \u76ee\u6807\u89e3\u91ca\u5668'),command=lambda:win.vars['python3'].set(filedialog.askopenfilename(parent=win,filetypes=[('Python','*.exe')]) or win.vars['python3'].get())).pack(anchor='e')
+        def target_changed(*unused):
+            selected=normalize_target(win.vars['target_python'].get())
+            if selected in ('3.11.x','3.12.x','3.13.x'):
+                win.vars['runtime_mode'].set('external')
+            set_runtime_note=getattr(runtime_note,'configure',None)
+            if set_runtime_note is None:
+                return
+            if selected in ('3.11.x','3.12.x','3.13.x'):
+                set_runtime_note(text=label('CPython 3.11/3.12/3.13 needs its exact minor-version interpreter; select it below.','CPython 3.11/3.12/3.13 \u9700\u8981\u5bf9\u5e94\u7248\u672c\u7684\u89e3\u91ca\u5668\uff0c\u8bf7\u5728\u4e0b\u65b9\u9009\u62e9\u3002'))
+            elif selected=='3.8.x':
+                set_runtime_note(text=label('Python 3.8 uses its version-specific worker and opcode ABI.','Python 3.8 \u4f7f\u7528\u72ec\u7acb\u7684\u89e3\u91ca\u5668\u548c\u5b57\u8282\u7801 ABI\u3002'))
+            else:
+                set_runtime_note(text=label('Python 2.7.18 uses the bundled NetEase-compatible worker by default.','Python 2.7.18 \u9ed8\u8ba4\u4f7f\u7528\u5185\u7f6e NetEase \u517c\u5bb9 worker\u3002'))
         def mode_changed(*unused):
             if win.vars['runtime_mode'].get()=='external':advanced.pack(fill='x',pady=8)
             else:advanced.pack_forget()
         win.vars['runtime_mode'].trace_add('write',mode_changed)
+        win.vars['target_python'].trace_add('write',target_changed)
         mode_changed()
+        target_changed()
         def accept():
             selected=normalize_target(win.vars['target_python'].get())
             self.other['target_python']=selected
             self.other['runtime_mode']=win.vars['runtime_mode'].get()
             self.other['python38']=win.vars['python38'].get().strip()
-            if selected=='3.8.x':self.target_mode='native'
+            self.other['python3']=win.vars['python3'].get().strip()
+            if selected!='2.7.18':self.target_mode='native'
             win.close()
             if on_done:on_done()
         win.button(label('Cancel','取消'),win.cancel)
@@ -1334,6 +1415,8 @@ class EasyApp(tk.Tk):
         source = {key: ast_on and bool(s[key]) for key, _, _ in AST_CHECKS}
         source['ast_preset'] = s.get('ast_preset', 'none') if ast_on else 'none'
         source['dead_code_preset'] = s['dead_code_preset']
+        source['semantic_templates'] = split_patterns(
+            s.get('semantic_templates', ''))
         for key in AST_ADVANCED_BOUNDS:
             source[key] = s[key]
         source['module_rename'] = source['module_rename'] and self.scope == 'folder'
@@ -1368,7 +1451,7 @@ class EasyApp(tk.Tk):
                    loader_vm=other.get('loader_vm', False), code_tuple_payload=payload,
                    output_date=other['output_date'], debug=other['debug'],
                    opcode_file=other.get('opcode_file') or None,
-                   static_check=True, runtime_mode=other.get('runtime_mode','bundled'), target_python=target_python, python38=other.get('python38') or None, python27=self.python27_path.get().strip() or None,
+                   static_check=True, runtime_mode=other.get('runtime_mode','bundled'), target_python=target_python, python38=other.get('python38') or None, python3=other.get('python3') or None, python27=self.python27_path.get().strip() or None,
                    anti_debug=other.get('anti_debug', False), key_len=16,
                    write_rename_mapping=other['write_rename_mapping'],
                    netease_profile='none', fix_netease_register=mcs)
@@ -1423,6 +1506,10 @@ class EasyApp(tk.Tk):
             argv = [cli, '--config', RUN_CONFIG] if cli else [sys.executable, '-m', 'MCP_Armor_Src', '--config', RUN_CONFIG]
             context = dict(output=self.output_path.get().strip(), log=bool(self.other['log_enabled']), env=os.environ.copy())
             if self.other.get('runtime_mode','bundled')=='external' and self.python27_path.get().strip(): context['env']['MCPARMOR_PY27'] = self.python27_path.get().strip()
+            target=self.other.get('target_python','2.7.18')
+            if self.other.get('runtime_mode','bundled')=='external' and target in ('3.11.x','3.12.x','3.13.x') and self.other.get('python3'):
+                suffix=target.split('.')[1]
+                context['env']['MCPARMOR_PYTHON_3'+suffix]=self.other['python3']
             self.last_run_output = '$ ' + subprocess.list2cmdline(argv) + '\n'
             self._file_progress = None
             self.running = True
