@@ -6,6 +6,7 @@ import fnmatch
 import keyword
 import os
 import re
+from MCP_Armor_Src.utils.python2_compat import python2_source_for_ast
 
 try:
     text_types = (basestring,)
@@ -151,6 +152,7 @@ class ModuleRenameProject(object):
         self.root_aliases = set([self.root_package])
         self.module_map = {}
         self.rel_map = {}
+        self.directory_map = {}
         self.path_modules = {}
         self.package_flags = {}
         self.symbol_maps = {}
@@ -167,8 +169,17 @@ class ModuleRenameProject(object):
                                 self.package_flags.get(path, False))
 
     def output_rel(self, rel):
-        return self.rel_map.get(rel.replace('\\', '/'),
-                                rel.replace('\\', '/'))
+        normalized = rel.replace('\\', '/')
+        mapped = self.rel_map.get(normalized)
+        if mapped is not None:
+            return mapped
+        parts = normalized.split('/')
+        for index in range(len(parts) - 1):
+            prefix = '/'.join(normalized.split('/')[:index + 1])
+            replacement = self.directory_map.get(prefix)
+            if replacement:
+                parts[index] = replacement
+        return '/'.join(parts)
 
     def mapped_module(self, module):
         return self.module_map.get(module, module)
@@ -276,29 +287,39 @@ class ModuleRenamePlan(object):
 
 
 def _parse_source_tree(source):
-    """Parse source, tolerating common Python 2-only syntax on a Python 3 host.
-
-    The controller (Python 3) re-derives source exports for the link audit, but
-    NetEase modules often use the ``print "..."`` statement form which the
-    Python 3 grammar rejects.  Normalise those tokens before reparsing.
-    """
+    """Parse source, tolerating Python 2-only syntax on a Python 3 host."""
     if not isinstance(source, text_types):
         source = source.decode('utf-8-sig', 'replace')
+    return _parse_output_source(source, '<mcp-module-source>')
+
+
+def _python2_host_ast_source(source):
+    """Normalize syntax-only Python 2 constructs for link analysis.
+
+    The normalized form is used only to inspect imports/exports/registrations;
+    the original output bytes remain untouched and are still executed by the
+    selected target interpreter.
+    """
+    return python2_source_for_ast(source)
+
+
+def _parse_output_source(source, filename):
+    """Parse emitted Python 2 source for the Python 3 link auditor."""
     try:
-        return ast.parse(source)
+        return ast.parse(source, filename)
     except SyntaxError:
-        compatible = re.sub(
-            r'(?<![A-Za-z0-9_])((?:0[xX][0-9A-Fa-f]+|[0-9]+))[lL]\b',
-            r'\1', source)
-        compatible = re.sub(
-            r'(?m)^([ \t]*)print[ \t]+([^\n]+)$', r'\1print(\2)', compatible)
-        return ast.parse(compatible)
+        if not isinstance(source, text_types):
+            source = source.decode('utf-8-sig', 'replace')
+        compatible = _python2_host_ast_source(source)
+        return ast.parse(compatible, filename)
 
 
 def build_module_rename_project(root, exclude_patterns=None):
     project = ModuleRenameProject(root)
     rows = []
     reserved = set()
+    package_dirs = set()
+    all_directory_names = set()
     for current, dirs, files in os.walk(project.root):
         # ``os.walk`` does not guarantee directory or file order on Windows.
         # The Python 3 controller and Python 2 worker must derive the exact
@@ -307,6 +328,17 @@ def build_module_rename_project(root, exclude_patterns=None):
         dirs.sort()
         dirs[:] = [name for name in dirs if name not in (
             '__pycache__', '.git', '.svn')]
+        current_rel = os.path.relpath(current, project.root).replace('\\', '/')
+        if current_rel == '.':
+            current_rel = ''
+        for directory in dirs:
+            directory_path = os.path.join(current, directory)
+            relative_dir = os.path.relpath(
+                directory_path, project.root).replace('\\', '/')
+            all_directory_names.add(directory.lower())
+            if (os.path.isfile(os.path.join(directory_path, '__init__.py')) and
+                    not _excluded(relative_dir, exclude_patterns)):
+                package_dirs.add(relative_dir)
         for name in sorted(files):
             if not name.lower().endswith('.py'):
                 continue
@@ -344,8 +376,11 @@ def build_module_rename_project(root, exclude_patterns=None):
             else:
                 rows.append((rel, path, module))
 
-    used = set(reserved)
+    # Generated import stems must not collide with any existing package-folder
+    # segment; a sibling ``a.py`` and ``a/`` is ambiguous to import machinery.
+    used = set(reserved) | all_directory_names
     index = 0
+    file_stems = {}
     for rel, _path, module in sorted(rows):
         while True:
             candidate = _file_ident(index)
@@ -354,12 +389,46 @@ def build_module_rename_project(root, exclude_patterns=None):
                     candidate not in keyword.kwlist):
                 break
         used.add(candidate.lower())
-        directory = os.path.dirname(rel).replace('\\', '/')
-        mapped_rel = ((directory + '/') if directory else '') + candidate + '.py'
-        mapped_module = (module.rpartition('.')[0] + '.' + candidate
-                         if '.' in module else candidate)
-        project.rel_map[rel] = mapped_rel
+        file_stems[rel] = candidate
+
+    for rel_dir in sorted(package_dirs):
+        while True:
+            candidate = _file_ident(index)
+            index += 1
+            if (candidate.lower() not in used and
+                    candidate not in keyword.kwlist):
+                break
+        used.add(candidate.lower())
+        project.directory_map[rel_dir] = candidate
+
+    # Rewrite every module's package prefix and, for eligible ordinary source
+    # files, its stem.  Package __init__.py files retain their filename while
+    # moving together with their renamed directory hierarchy.
+    for path, module in project.path_modules.items():
+        rel = os.path.relpath(path, project.root).replace('\\', '/')
+        parts = module.split('.') if module else []
+        path_parts = rel.split('/')
+        directory_parts = path_parts[:-1]
+        for position in range(len(directory_parts)):
+            prefix = '/'.join(directory_parts[:position + 1])
+            mapped_directory = project.directory_map.get(prefix)
+            if mapped_directory and position < len(parts):
+                parts[position] = mapped_directory
+        if rel in file_stems and parts:
+            parts[-1] = file_stems[rel]
+        mapped_module = '.'.join(parts)
         project.module_map[module] = mapped_module
+        output_parts = list(path_parts)
+        for position in range(len(directory_parts)):
+            prefix = '/'.join(directory_parts[:position + 1])
+            mapped_directory = project.directory_map.get(prefix)
+            if mapped_directory:
+                output_parts[position] = mapped_directory
+        if rel in file_stems:
+            output_parts[-1] = file_stems[rel] + '.py'
+        mapped_rel = '/'.join(output_parts)
+        if mapped_rel != rel:
+            project.rel_map[rel] = mapped_rel
     return project
 
 
@@ -816,6 +885,11 @@ def _top_level_exports(tree):
     for node in getattr(tree, 'body', ()) or ():
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             exports.add(node.name)
+        elif (getattr(ast, 'TypeAlias', None) is not None and
+              isinstance(node, ast.TypeAlias)):
+            # PEP 695 aliases are runtime module bindings and participate in
+            # `from module import Alias` just like assignment targets.
+            exports.update(_target_names(node.name))
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 exports.update(_target_names(target))
@@ -983,7 +1057,12 @@ def _audit_scoped_nodes(info, modules, project):
             if isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id == 'hasattr' and len(child.args) == 2:
                 owner, field = child.args
                 field = _string_value(field)
-                if isinstance(owner, ast.Name) and field is not None:
+                if isinstance(owner, ast.Name):
+                    # String encryption can make the guarded field opaque to
+                    # this static audit.  A wildcard is scoped to the true
+                    # body of this exact hasattr(owner, expression), so it
+                    # suppresses false missing-attribute reports without
+                    # weakening unguarded accesses elsewhere.
                     return set([(owner.id, field)])
             if isinstance(child, ast.BoolOp) and isinstance(child.op, ast.And):
                 result = set()
@@ -1047,22 +1126,20 @@ def audit_module_links(output_root, project, wrapped_modules=False):
             path = os.path.abspath(os.path.join(current, name))
             rel = os.path.relpath(path, output_root).replace('\\', '/')
             module, is_package = _module_name(output_root, path)
+            # The audit runs inside the bundled CPython 2.7 worker.  Its
+            # parser ASCII-encodes the diagnostic filename even when source
+            # bytes have a UTF-8 coding cookie; a perfectly valid Unicode
+            # output directory (for example one with non-ASCII characters) raises
+            # UnicodeEncodeError before parsing any source.  The filename is
+            # diagnostic-only, so use a deterministic ASCII label and keep
+            # the real relative path separately in issue reports.
+            audit_filename = '<mcp-output-%d>' % (len(modules) + 1)
             try:
                 with open(path, 'rb') as handle:
                     source = handle.read()
-                try:
-                    tree = ast.parse(source, path)
-                except SyntaxError:
-                    # The controller runs on Python 3.13 while emitted source
-                    # may intentionally target Python 2.7.  Long integer
-                    # suffixes are semantically irrelevant to link analysis;
-                    # strip only that token form and parse the same program.
-                    if not isinstance(source, text_types):
-                        source = source.decode('utf-8-sig', 'replace')
-                    compatible = re.sub(
-                        r'(?<![A-Za-z0-9_])((?:0[xX][0-9A-Fa-f]+|[0-9]+))[lL]\b',
-                        r'\1', source)
-                    tree = ast.parse(compatible, path)
+                if not isinstance(source, text_types):
+                    source = source.decode('utf-8-sig', 'replace')
+                tree = _parse_output_source(source, audit_filename)
             except (SyntaxError, ValueError, TypeError, MemoryError) as error:
                 issues.append((rel, getattr(error, 'lineno', 0),
                                'OUTPUT_PARSE_ERROR', str(error)))
@@ -1126,7 +1203,24 @@ def audit_module_links(output_root, project, wrapped_modules=False):
             owner = node.value
             if not isinstance(owner, ast.Name):
                 continue
-            if (owner.id, node.attr) in context[3]:
+            # A module can be imported under more than one local name.  A
+            # positive hasattr guard on one alias also proves the attribute
+            # access safe through another alias to the same module object.
+            # Compare resolved module identity, not just the spelling of the
+            # local binding; this matters after module-rename alias rewriting.
+            guarded = False
+            owner_module = context[0].get(owner.id)
+            for guarded_name, guarded_attr in context[3]:
+                if guarded_attr is not None and guarded_attr != node.attr:
+                    continue
+                if guarded_name == owner.id:
+                    guarded = True
+                    break
+                if (owner_module is not None and
+                        context[0].get(guarded_name) == owner_module):
+                    guarded = True
+                    break
+            if guarded:
                 continue
             target = context[0].get(owner.id)
             if target is None or target not in modules:
