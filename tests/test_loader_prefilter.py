@@ -6,6 +6,15 @@ from MCP_Armor_Src.utils import encoding
 
 
 class LoaderPrefilterTests(unittest.TestCase):
+    def test_identifier_groups_and_bounds(self):
+        for group, prefix in [('module', 'II'), ('symbol', 'Il'), ('local', 'lI'), ('generated', 'll')]:
+            self.assertEqual(encoding.unique_ident(group, 0), prefix + 'I' * 30)
+            self.assertEqual(encoding.unique_ident(group, 1), prefix + 'I' * 29 + 'l')
+            self.assertEqual(encoding.unique_ident(group, (1 << 30) - 1), prefix + 'l' * 30)
+            for invalid in (-1, 1 << 30):
+                with self.assertRaises(ValueError):
+                    encoding.unique_ident(group, invalid)
+
     def test_no_candidate_does_not_tokenize(self):
         original=encoding.tokenize.generate_tokens
         calls=[]
@@ -20,7 +29,10 @@ class LoaderPrefilterTests(unittest.TestCase):
     def test_real_name_still_changes_but_strings_and_comments_do_not(self):
         source='_mcp_helper = 3\nresult = _mcp_helper\ntext = "_mcp_helper"\n# _mcp_helper\n'
         out=encoding.obfuscate_reserved_generated_identifiers(source)
-        self.assertNotEqual(out,source)
+        binding = out.split(' = ', 1)[0]
+        self.assertEqual(len(binding), 32)
+        self.assertTrue(binding.startswith('ll'))
+        self.assertFalse(set(binding) - set('Il'))
         self.assertIn('"_mcp_helper"',out)
         self.assertIn('# _mcp_helper',out)
         namespace={};eval(compile(out,'<test>','exec'),namespace)

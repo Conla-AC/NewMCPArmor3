@@ -6,6 +6,7 @@ import fnmatch
 import keyword
 import os
 import re
+from MCP_Armor_Src.utils.encoding import unique_ident
 from MCP_Armor_Src.utils.python2_compat import python2_source_for_ast
 
 try:
@@ -21,7 +22,7 @@ def _ast_identifier(value):
     return value.encode('ascii')
 
 
-MANDATORY_FILE_EXCLUDES = set(('modmain.py', 'config.py', '__init__.py'))
+MANDATORY_FILE_EXCLUDES = set(('modmain.py', '__init__.py'))
 REGISTRATION_CALLS = set((
     'RegisterSystem', 'RegisterUI', 'RegisterComponent',
     'RegisterComponentFactory',
@@ -50,38 +51,13 @@ def _is_path_keyword(name):
 
 
 def _file_ident(index):
-    """Windows-safe mixed-case module name sequence.
+    """Return the shared unique identifier for the ``index``-th module.
 
-    One-character names are ``a..z``. Longer names use a lowercase leading
-    letter and uppercase/digit continuation alphabet: ``aA..aZ, a0..a9,
-    bA..``.  We never emit a lowercase continuation, so case-folding filesystems
-    cannot collapse two generated paths.  Digits raise two-character capacity
-    from 676 to 936 without producing an invalid leading digit.
+    Module filenames use the same fixed-width ``I``/``l`` identifier as the
+    symbol and local passes.  ``I`` and ``l`` lower-case differently, so a
+    case-folding filesystem still cannot collapse two generated paths.
     """
-    value = int(index)
-    if value < 0:
-        raise ValueError('module filename index must be non-negative')
-    leading = 'abcdefghijklmnopqrstuvwxyz'
-    continuation = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-    if value < len(leading):
-        return leading[value]
-    value -= len(leading)
-    length = 2
-    while True:
-        tail_width = length - 1
-        block = len(leading) * (len(continuation) ** tail_width)
-        if value < block:
-            scale = len(continuation) ** tail_width
-            first = value // scale
-            remainder = value % scale
-            chars = [leading[first]]
-            for power in range(tail_width - 1, -1, -1):
-                unit = len(continuation) ** power
-                chars.append(continuation[remainder // unit])
-                remainder %= unit
-            return ''.join(chars)
-        value -= block
-        length += 1
+    return unique_ident('module', index)
 
 
 def _module_name(root, path):

@@ -13,6 +13,48 @@ from MCP_Armor_Src.ast_obf.RenameTransfer.global_rename import (
 
 
 class RenameSemantics(unittest.TestCase):
+    def test_project_local_bindings_are_unique_and_repeatable(self):
+        source = '''
+value = 100
+def outer(value, public):
+    def inner(value):
+        return (lambda item: item + value)(1) + (lambda item: item + public)(2)
+    def read_global():
+        global value
+        return value
+    return inner(value) + read_global()
+def sibling(value):
+    return outer(value, public=4)
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / (name + '.py') for name in ('second', 'first')]
+            for path in paths:
+                path.write_text(source)
+            project = build_global_rename_project(tmp)
+            seen = set()
+            for path in paths:
+                plan = project.plan_for(str(path))
+                tree = apply_global_rename(ast.parse(source), plan)
+                outer, sibling = tree.body[1:]
+                inner, read_global = outer.body[:2]
+                lambdas = [node for node in ast.walk(inner) if isinstance(node, ast.Lambda)]
+                bindings = [outer.args.args[0].arg, inner.name, inner.args.args[0].arg,
+                            read_global.name, sibling.args.args[0].arg]
+                bindings.extend(node.args.args[0].arg for node in lambdas)
+                self.assertEqual(len(bindings), 7)
+                for name in bindings:
+                    self.assertRegex(name, r'^lI[Il]{30}$')
+                self.assertRegex(outer.name, r'^Il[Il]{30}$')
+                self.assertEqual(len(set(bindings)), len(bindings))
+                self.assertTrue(seen.isdisjoint(bindings))
+                seen.update(bindings)
+                self.assertEqual(outer.args.args[1].arg, 'public')
+                namespace = {}
+                exec(compile(tree, str(path), 'exec'), namespace)
+                self.assertEqual(namespace[sibling.name](3), 110)
+                self.assertEqual(ast.dump(tree), ast.dump(
+                    apply_global_rename(ast.parse(source), plan)))
+
     def test_module_object_and_input_modes(self):
         provider = '''
 mode = []

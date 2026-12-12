@@ -1167,7 +1167,7 @@ class EasyApp(tk.Tk):
         volume = 'strong' if self.volume_level == 'extended' else self.volume_level
         win.field(win.body, 'volume_level', label('Volume profile', '体积档位'), volume_names[volume], tuple(volume_names.values()))
         win.field(win.body, 'mcs_opmap_version', label('MCS opcode map', 'MCS opcode 映射'), self.other['mcs_opmap_version'], (0, 1))
-        win.field(win.body, 'opcode_file', label('Opcode package (.opmcp)', 'Opcode \u6620\u5c04\u5305 (.opmcp)'), self.other.get('opcode_file', ''))
+        win.field(win.body, 'opcode_file', label('Opcode package (.opmcp)', 'Opcode \u6620\u5c04\u5305 (.opmcp)'), self.other.get('opcode_file') or '')
         def browse_opcode():
             path = filedialog.askopenfilename(parent=win, filetypes=[('MCPArmor opcode package', '*.opmcp')])
             if not path:
@@ -1222,7 +1222,9 @@ class EasyApp(tk.Tk):
                 py27 = values.pop('python27', self.python27_path.get()).strip()
                 values['mcs_opmap_version'] = int(values['mcs_opmap_version'])
                 values['output_date'] = date
-                values['opcode_file'] = values.get('opcode_file', '').strip()
+                values['opcode_file'] = (values.get('opcode_file') or '').strip()
+                if values['opcode_file'].lower() == 'none':
+                    values['opcode_file'] = ''
                 if values['opcode_file']:
                     from MCP_Armor_Src.opcodes.package import load_package, mapping_from_document
                     mapping_from_document(load_package(values['opcode_file']), 'mcs' if mode == 'netease' else 'std')

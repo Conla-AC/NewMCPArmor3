@@ -18,6 +18,16 @@ class ModuleLinkScopeTests(unittest.TestCase):
         shutil.rmtree(self.root)
     def write(self,name,text):
         with io.open(os.path.join(self.root,name+'.py'),'w',encoding='utf8') as f:f.write(text if isinstance(text,type(u'')) else text.decode('utf8'))
+    def test_config_uses_module_group_unless_explicitly_excluded(self):
+        self.write('config', 'value=1\n')
+        self.write('modMain', 'import config\n')
+        project = build_module_rename_project(self.root)
+        name = project.module_map['config']
+        self.assertRegex(name, r'^II[Il]{30}$')
+        self.assertEqual(project.output_rel('config.py'), name + '.py')
+        self.assertEqual(project.output_rel('modMain.py'), 'modMain.py')
+        self.assertEqual(build_module_rename_project(self.root, ['config.py']).output_rel('config.py'), 'config.py')
+
     def test_local_shadowing_is_not_a_module_attribute(self):
         self.write('consumer','import provider as m\ndef f(m):\n    return m.get("x")\ndef g():\n    m=[]\n    m.append(1)\n    return m\n')
         self.assertEqual(audit_module_links(self.root,self.project)['issues'],0)

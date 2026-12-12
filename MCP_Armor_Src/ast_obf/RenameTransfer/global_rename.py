@@ -12,7 +12,7 @@ import keyword
 import os
 import re
 
-from MCP_Armor_Src.utils.encoding import short_ident
+from MCP_Armor_Src.utils.encoding import unique_ident
 
 
 try:
@@ -245,6 +245,7 @@ class _ModuleInfo(object):
         self.dynamic_members = False
         self.import_from = []
         self.module_imports = {}
+        self.local_scopes = {}
         self.import_modules = {}
         self.class_bindings = set()
         self.known_instances = set()
@@ -662,11 +663,12 @@ def build_global_rename_project(root, excluded_paths=None, allowed_paths=None):
     for info in list(project.infos.values()):
         used.update(info.globals)
         used.update(info.members)
+        used.update(info.loaded_names)
     index = [0]
 
-    def allocate():
+    def allocate(group='symbol'):
         while True:
-            value = short_ident(index[0])
+            value = unique_ident(group, index[0])
             index[0] += 1
             if (value in used or value in keyword.kwlist or
                     _is_netease_reserved(value)):
@@ -721,6 +723,26 @@ def build_global_rename_project(root, excluded_paths=None, allowed_paths=None):
                     continue
                 mapping[name] = allocate()
         project.builtin_maps[module] = mapping
+
+    # Reserve original spellings before assigning any local, including names
+    # captured or kept unchanged in a different scope.
+    scopes = []
+    for module in sorted(project.modules):
+        info = project.modules[module]
+        if info.excluded:
+            continue
+        for node in ast.walk(info.tree):
+            if isinstance(node, (ast.FunctionDef, ast.Lambda,
+                                 getattr(ast, 'AsyncFunctionDef', ast.FunctionDef))):
+                key = _scope_key(node)
+                mapping, imports, candidates = _local_bindings(node, info, project)
+                info.local_scopes[key] = (mapping, imports)
+                used.update(mapping)
+                scopes.append((module, key, mapping, candidates))
+    index[0] = 0
+    for module, key, mapping, candidates in sorted(scopes, key=lambda row: row[:2]):
+        for name in sorted(candidates):
+            mapping[name] = allocate('local')
     return project
 
 
@@ -728,7 +750,6 @@ class _LocalBindingCollector(ast.NodeVisitor):
     def __init__(self):
         self.imports = {}
         self.bindings = set()
-        self.used = set()
         self.globals = set()
         self.nonlocals = set()
         self.protected = set()
@@ -747,7 +768,6 @@ class _LocalBindingCollector(ast.NodeVisitor):
         return
 
     def visit_Name(self, node):
-        self.used.add(node.id)
         if isinstance(node.ctx, (ast.Store, ast.Param)):
             self.bindings.add(node.id)
 
@@ -832,6 +852,32 @@ def _rename_argument_target(arg, mapping):
         arg.arg = mapping.get(arg.arg, arg.arg)
 
 
+def _scope_key(node):
+    return (node.lineno, node.col_offset, type(node).__name__)
+
+
+def _local_bindings(node, info, project):
+    collector = _LocalBindingCollector()
+    body = [node.body] if isinstance(node, ast.Lambda) else node.body
+    for statement in body:
+        collector.visit(statement)
+    args = set(_argument_names(node.args))
+    local_names = (collector.bindings | args) - collector.globals - collector.nonlocals
+    mapping = dict((name, name) for name in local_names)
+    imports = dict((name, collector.imports.get(name)) for name in local_names)
+    for name in collector.globals:
+        mapping[name] = project.globals_for(info.module).get(name, name)
+        imports[name] = info.module_imports.get(name)
+    protected = collector.protected | collector.strings | project.keyword_names
+    if (_is_netease_reserved(getattr(node, 'name', 'lambda')) or
+            any(_decorator_tail(item) in NETEASE_DECORATORS
+                for item in getattr(node, 'decorator_list', ()))):
+        protected.update(args)
+    candidates = set() if collector.dynamic else set(
+        name for name in local_names - protected if not _is_netease_reserved(name))
+    return mapping, imports, candidates
+
+
 class GlobalRenameTransformer(ast.NodeTransformer):
     def __init__(self, plan):
         self.plan = plan
@@ -847,51 +893,6 @@ class GlobalRenameTransformer(ast.NodeTransformer):
         if renamed is not None:
             return renamed
         return self.plan.builtin_map.get(name, name)
-
-    def _local_map(self, node, protected_function=False):
-        collector = _LocalBindingCollector()
-        for statement in node.body:
-            collector.visit(statement)
-        args = set(_argument_names(node.args))
-        collector.bindings.update(args)
-        local_names = collector.bindings - collector.globals - collector.nonlocals
-        imports = dict((name, collector.imports.get(name)) for name in local_names)
-        imports.update((name, self.plan.info.module_imports.get(name))
-                       for name in collector.globals)
-        mapping = dict((name, name) for name in local_names)
-        if collector.dynamic:
-            return mapping, imports
-        protected = (collector.globals | collector.nonlocals |
-                     collector.protected |
-                     collector.strings | NETEASE_RESERVED_NAMES)
-        if protected_function:
-            protected.update(args)
-        protected.update(self.plan.project.keyword_names)
-        # A local short name must never shadow a renamed module builtin/global
-        # or a captured name allocated by an enclosing scope.  For example,
-        # with ``a = int`` at module scope, renaming a function argument to
-        # ``a`` changes ``int(value)`` into ``value(value)`` and produces
-        # ``TypeError: 'int' object is not callable``.  The same collision can
-        # surface as cell/string or builtin/int arithmetic in nested helpers.
-        used = (set(collector.used) |
-                set(self.plan.own_globals.values()) |
-                set(self.plan.builtin_map.values()) |
-                set(self.plan.member_map.values()))
-        for enclosing in self.scope_maps:
-            used.update(enclosing.values())
-        index = 0
-        for name in sorted(collector.bindings):
-            if name in protected or _is_netease_reserved(name):
-                continue
-            while True:
-                candidate = short_ident(index)
-                index += 1
-                if (candidate not in used and candidate not in keyword.kwlist and
-                        candidate not in NETEASE_RESERVED_NAMES):
-                    break
-            used.add(candidate)
-            mapping[name] = candidate
-        return mapping, imports
 
     def _visit_arguments(self, args, mapping):
         for arg in list(getattr(args, 'args', ()) or ()) + list(
@@ -932,10 +933,6 @@ class GlobalRenameTransformer(ast.NodeTransformer):
 
     def visit_FunctionDef(self, node):
         original_name = node.name
-        protected_function = (
-            _is_netease_reserved(original_name) or
-            any(_decorator_tail(item) in NETEASE_DECORATORS
-                for item in getattr(node, 'decorator_list', ()) or ()))
         if not hasattr(node, '_mcp_source_original_name'):
             node._mcp_source_original_name = original_name
         direct_method = self.class_body
@@ -953,7 +950,7 @@ class GlobalRenameTransformer(ast.NodeTransformer):
                 node.args, getattr(node, 'returns', None))
         else:
             self._visit_annotations(node.args, None)
-        mapping, imports = self._local_map(node, protected_function)
+        mapping, imports = self.plan.info.local_scopes[_scope_key(node)]
         self._visit_arguments(node.args, mapping)
         self.import_scopes.append(imports)
         self.scope_maps.append(mapping)
@@ -968,13 +965,11 @@ class GlobalRenameTransformer(ast.NodeTransformer):
     visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_Lambda(self, node):
-        # Lambda arguments use the same local rules, represented with a
-        # synthetic function body for the binding collector.
-        holder = type('LambdaHolder', (object,), {})()
-        holder.args = node.args
-        holder.body = [ast.Expr(value=node.body)]
-        mapping, imports = self._local_map(holder, False)
+        mapping, imports = self.plan.info.local_scopes[_scope_key(node)]
         node.args.defaults = [self.visit(item) for item in node.args.defaults]
+        if hasattr(node.args, 'kw_defaults'):
+            node.args.kw_defaults = [self.visit(item) if item is not None else None
+                                     for item in node.args.kw_defaults]
         self._visit_arguments(node.args, mapping)
         self.import_scopes.append(imports)
         self.scope_maps.append(mapping)

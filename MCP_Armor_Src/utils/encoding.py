@@ -20,31 +20,8 @@ except ImportError:
 from MCP_Armor_Src.utils.chacha import chacha8
 
 
-# Keep generated loader bindings lowercase.  Besides matching the ProGuard
-# style audit, this avoids mixed-case names being mistaken for semantic API
-# symbols by downstream scanners once a large CodeTuple loader exceeds the
-# first 26 short identifiers.
-_SHORT_IDENT_ALPHABET = string.ascii_lowercase
-
-
 def short_ident(index):
-    """Return compact case-mixed identifiers.
-
-    The sequence is ``a..z``, ``A..Z``, ``aa..aZ``, ``ba..``.  Keeping the
-    first 52 values to one character gives the Rename layer more compact
-    output while remaining valid and deterministic on Python 2 and 3.
-    """
-    value = int(index)
-    if value < 0:
-        raise ValueError('identifier index must be non-negative')
-    if value < len(_SHORT_IDENT_ALPHABET):
-        return _SHORT_IDENT_ALPHABET[value]
-    value += 1
-    chars = []
-    while value:
-        value, remainder = divmod(value - 1, len(_SHORT_IDENT_ALPHABET))
-        chars.append(_SHORT_IDENT_ALPHABET[remainder])
-    return ''.join(reversed(chars))
+    return unique_ident('generated', index)
 
 
 try:
@@ -60,9 +37,32 @@ _SHORT_IDENT_RESERVED.update(name for name in dir(_identifier_builtins)
 _SHORT_IDENT_INDEX = 0
 _SHORT_IDENT_USED = set()
 
+_UNIQUE_IDENT_GROUPS = {'module': 0, 'symbol': 1, 'local': 2, 'generated': 3}
+_UNIQUE_IDENT_TAIL_BITS = 30
+_UNIQUE_IDENT_WIDTH = 32
+
+
+def unique_ident(group, index):
+    """Return a fixed-width identifier built from ``I`` (0) and ``l`` (1).
+
+    Rename passes assign every module, project symbol and local its own value
+    from a per-group counter, so two bindings can never share a spelling.  The
+    top two bits select the group, which keeps generated module, symbol and
+    local names in disjoint ranges even when their counters overlap.
+    """
+    if group not in _UNIQUE_IDENT_GROUPS:
+        raise ValueError('unknown identifier group: %r' % (group,))
+    value = int(index)
+    if value < 0 or value >= (1 << _UNIQUE_IDENT_TAIL_BITS):
+        raise ValueError('identifier index out of range: %r' % (index,))
+    bits = (_UNIQUE_IDENT_GROUPS[group] << _UNIQUE_IDENT_TAIL_BITS) | value
+    return bin(bits)[2:].rjust(_UNIQUE_IDENT_WIDTH, '0').replace(
+        '0', 'I').replace('1', 'l')
+
+
 
 def random_ident(prefix='_or'):
-    """Return the next ProGuard-style short identifier.
+    """Return the next fixed-width identifier for generated code.
 
     ``prefix`` remains accepted for callers that use semantic labels, but the
     emitted identifier intentionally contains no prefix or hexadecimal marker.

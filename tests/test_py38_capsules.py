@@ -154,15 +154,16 @@ class Py38CapsuleTests(unittest.TestCase):
         _,entries=extract(compile(SOURCE,'<budget>','exec'),options,'manager')
         self.assertEqual(len(entries),1)
 
-    def test_short_manager_names_cannot_collide_with_user_arguments_or_globals(self):
+    def test_generated_manager_names_cannot_collide_with_user_arguments_or_globals(self):
         from MCP_Armor_Src.utils import encoding
-        saved=encoding._SHORT_IDENT_INDEX
-        try:
-            encoding._SHORT_IDENT_INDEX=0
-            ns,_,_,_=self.load('a=19\nb=23\ndef work(c,/,*,d=4):return a+b+c+d\n')
-            self.assertEqual(ns['work'](7),53)
-            self.assertEqual(ns['a'],19);self.assertEqual(ns['b'],23)
-        finally:encoding._SHORT_IDENT_INDEX=max(saved,encoding._SHORT_IDENT_INDEX)
+        names = tuple(encoding.short_ident(encoding._SHORT_IDENT_INDEX + offset)
+                      for offset in range(4))
+        a, b, c, d = names
+        source = '%s=19\n%s=23\ndef work(%s,/,*,%s=4):return %s+%s+%s+%s\n' % (names + names)
+        ns,_,_,_=self.load(source)
+        self.assertEqual(ns['work'](7),53)
+        self.assertEqual(ns['work'](7, **{d:5}),54)
+        self.assertEqual(ns[a],19);self.assertEqual(ns[b],23)
 
     def test_iterable_coroutine_flag_survives_generator_capsule(self):
         from MCP_Armor_Src.backends.py38.capsules import make_wrapper

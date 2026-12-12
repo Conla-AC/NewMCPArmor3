@@ -48,6 +48,19 @@ class EasyGUIRepairTests(unittest.TestCase):
                 if 'text' in child.keys():self.assertNotIn('??',str(child.cget('text')))
             win.close()
 
+    def test_other_settings_normalizes_absent_opcode_file(self):
+        from unittest import mock
+        self.app.language = 'English'
+        self.app.other['opcode_file'] = None
+        win = self.app.open_other()
+        self.assertEqual(win.vars['opcode_file'].get(), '')
+        win.vars['opcode_file'].set(' None ')
+        with mock.patch('MCP_Armor_Src.opcodes.package.load_package') as load:
+            next(w for w in win.footer.winfo_children() if w.cget('text') == 'OK').invoke()
+            load.assert_not_called()
+        self.assertFalse(win.winfo_exists())
+        self.assertEqual(self.app.other['opcode_file'], '')
+
     def test_missing_future_translation_cannot_hide_actions(self):
         from unittest import mock
         import MCP_Armor_Easy_UI.app as module
