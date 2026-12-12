@@ -6,8 +6,9 @@
 EXAMPLE_CONFIG = '''# py27_byte_obf config.yml
 runtime:
   runtime_mode: "bundled"  # offline private runtime; no installed interpreter needed
-  target_python: "2.7.18"  # or "3.8.x"
+  target_python: "2.7.18"  # or "3.8.x", "3.11.x", "3.12.x", "3.13.x"
   python38: null
+  python3: null             # exact CPython 3.11/3.12/3.13 executable or directory
   python27: null           # CPython 2.7 directory or full python.exe path
 
 static_check:
@@ -49,8 +50,15 @@ basic:
 
 source:
   global_rename: true    # project-wide definitions/imports/members/arguments/locals; NetEase ABI names are protected
-  module_rename: false   # rename .py filenames and relink imports/RegisterSystem/RegisterUI paths (folder mode only)
+  module_rename: false   # rename .py modules and package directories together, then relink imports/registrations (folder mode only)
   module_rename_exclude: ["modMain.py", "config.py", "__init__.py"]
+  semantic_replace: false        # conservative AST semantic obfuscation; not cryptographic encryption
+  semantic_integer_encrypt: true  # algebraically exact integer literal templates
+  semantic_boolean_encrypt: true  # bool-preserving templates (skips identity comparisons)
+  semantic_float_encrypt: true    # exact-checked finite float templates; unsafe cases are skipped
+  semantic_templates: []          # concrete IDs from SemanticTransfer/semantic_templates.py; empty selects a bounded mix
+  semantic_ratio: 50
+  semantic_limit: 128             # shared per-file rewrite budget for build-time/runtime control
   function_split: false          # folder mode: extract eligible functions into sibling modules before Rename
   linearize_calls: false  # source AST layer: split obj.method(...).next(...) into ordered temps
   schedule: false          # source AST layer: split pure expressions then dependency-safe reorder
@@ -85,6 +93,8 @@ source:
   comment_noise_count: 2
   dead_flow: false         # source AST layer: inject unreachable fake branches / pseudo control flow
   dead_flow_blocks: 1      # max dead-flow blocks per function; 1-2 is usually enough
+  dead_code: false         # inert late-stage AST islands selected from concrete templates
+  dead_code_preset: branch_xor_zero_tuple_fault # see PresetUtils/dead_code_templates.py
   vm: false                # legacy alias; equivalent to vm_extension
   vm_ir: false             # full-coverage VM-IR profile (maps to VM full mode)
   vm_extension: false      # selective AST VM plus provider/carrier extensions

@@ -905,6 +905,31 @@ class GlobalRenameTransformer(ast.NodeTransformer):
             elif arg is not None:
                 arg.arg = mapping.get(arg.arg, arg.arg)
 
+    def _visit_annotations(self, args, returns):
+        """Rename names used by eagerly evaluated function annotations.
+
+        ``visit_FunctionDef`` is intentionally custom and does not use
+        ``generic_visit``.  Without this pass, a global type alias can be
+        renamed at its declaration while parameter/return annotations keep
+        referring to its old spelling (notably PEP 695 ``type`` aliases).
+        Annotations are visited in the enclosing scope, before function-local
+        bindings are installed.
+        """
+        arguments = (list(getattr(args, 'args', ()) or ()) +
+                     list(getattr(args, 'posonlyargs', ()) or ()) +
+                     list(getattr(args, 'kwonlyargs', ()) or ()))
+        for field in ('vararg', 'kwarg'):
+            argument = getattr(args, field, None)
+            if argument is not None and not isinstance(argument, _TEXT_TYPES):
+                arguments.append(argument)
+        for argument in arguments:
+            annotation = getattr(argument, 'annotation', None)
+            if annotation is not None:
+                argument.annotation = self.visit(annotation)
+        if returns is not None:
+            returns = self.visit(returns)
+        return returns
+
     def visit_FunctionDef(self, node):
         original_name = node.name
         protected_function = (
@@ -923,6 +948,11 @@ class GlobalRenameTransformer(ast.NodeTransformer):
         if hasattr(node.args, 'kw_defaults'):
             node.args.kw_defaults = [self.visit(item) if item is not None else None
                                      for item in node.args.kw_defaults]
+        if hasattr(node, 'returns'):
+            node.returns = self._visit_annotations(
+                node.args, getattr(node, 'returns', None))
+        else:
+            self._visit_annotations(node.args, None)
         mapping, imports = self._local_map(node, protected_function)
         self._visit_arguments(node.args, mapping)
         self.import_scopes.append(imports)

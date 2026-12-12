@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Isolated NetEase Python 2.7 code-object worker.
 
-The main application and orchestration run on Python 3.13. Only compilation
+The main application and orchestration run on CPython 3.11-3.13. Only compilation
 and bytecode/code-object transforms execute here because CPython code objects
 and marshal streams are version-specific.
 """

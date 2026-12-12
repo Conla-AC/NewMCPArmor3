@@ -36,19 +36,20 @@ Imports must not point upward or sideways against this graph. In particular:
 2. Add new transforms to the narrowest matching feature module.
 3. Add characterization tests before changing tightly coupled algorithms.
 4. Do not use wildcard imports or package-level side effects.
-5. Keep host/orchestration modules valid on CPython 3.13.
+5. Keep host/orchestration modules valid on CPython 3.11, 3.12, and 3.13.
 6. Keep NetEase code-object transforms valid inside the isolated CPython
    2.7 target worker; never marshal a Python 3 code object into target output.
 
 ## Runtime boundary
 
 The CLI, configuration, filesystem, static checker, project analysis and
-packaging layers run on CPython 3.13. NetEase still embeds CPython 2.7, whose
+packaging layers support CPython 3.11-3.13. NetEase still embeds CPython 2.7, whose
 `CodeType`, opcode stream and marshal format are incompatible with Python 3.
 Bytecode jobs are therefore dispatched through `compat/target_backend.py` to
-the narrow `compat/py27_worker.py` process. Source-only jobs remain entirely
-inside the Python 3.13 host. `MCPARMOR_PY27` may override the target worker
-interpreter path.
+the exact ABI worker. `backends/py3x` handles native CPython 3.11/3.12/3.13
+marshal and code-object operations; `compat/py27_worker.py` remains the NetEase
+2.7 compiler. `MCPARMOR_PY27` and `--python3` override their respective target
+interpreter paths.
 
 ## Source VM
 

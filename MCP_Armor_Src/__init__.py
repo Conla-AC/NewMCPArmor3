@@ -1,4 +1,4 @@
 # -*- coding: utf-8 -*-
-"""MCP Armor Python 3.13 host with a NetEase Python 2.7 target backend."""
+"""MCP Armor CPython 3.11-3.13 host and version-native target backends."""
 
 __version__ = '3.6'

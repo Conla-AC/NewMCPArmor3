@@ -16,14 +16,24 @@ from MCP_Armor_Src.compat.targets import matches_running_target, target_version,
 WORKER_ENV = 'MCPARMOR_PY27_WORKER'
 
 
-def in_target_worker():
-    return os.environ.get(WORKER_ENV) == '1'
+def in_target_worker(options=None):
+    if options is None:
+        return os.environ.get(WORKER_ENV) == '1'
+    version = target_version(options)
+    if version == (2, 7):
+        return os.environ.get('MCPARMOR_PY27_WORKER') == '1'
+    if version == (3, 8):
+        return os.environ.get('MCPARMOR_PY38_WORKER') == '1'
+    if version >= (3, 11):
+        return os.environ.get('MCPARMOR_PY3X_WORKER') == '1'
+    return False
 
 
 def target_worker_required(options=None):
     # An inherited environment flag cannot authorize a mismatched ABI.
     return (not matches_running_target(options) or
-            (getattr(options,'runtime_mode','bundled')=='bundled' and not in_target_worker()))
+            (getattr(options,'runtime_mode','bundled')=='bundled' and
+             not in_target_worker(options)))
 
 
 def _encode_value(value):
@@ -104,7 +114,13 @@ def run_target_job(operation, source, output, options, rel=None, args=None):
         with io.open(request_path, 'w', encoding='utf-8') as stream:
             json.dump(request, stream, ensure_ascii=True, sort_keys=True)
         env = os.environ.copy()
-        env[WORKER_ENV] = '1'
+        target = request['target_python']
+        if target == '2.7.18':
+            env['MCPARMOR_PY27_WORKER'] = '1'
+        elif target == '3.8.x':
+            env['MCPARMOR_PY38_WORKER'] = '1'
+        else:
+            env['MCPARMOR_PY3X_WORKER'] = '1'
         env['PYTHONDONTWRITEBYTECODE'] = '1'
         # Python 2 otherwise falls back to an ASCII stdio codec in frozen
         # console-less children.  Source diagnostics may legitimately contain
@@ -119,25 +135,41 @@ def run_target_job(operation, source, output, options, rel=None, args=None):
                    'raise SystemExit(main([sys.argv[2]]))')
         frozen=bool(getattr(sys,'frozen',False) or globals().get('__compiled__'))
         if mode=='bundled':
-            from MCP_Armor_Src.compat.bundled_runtime import require_bundled_runtime
-            runtime=require_bundled_runtime(request['target_python'])
-            executable=runtime['executable']
-            # Frozen host code is built for its own ABI. Workers import the
-            # shipped source archive instead of trying to load host .pyd files.
-            worker_root=runtime['worker_archive'] if frozen else root
+            if target_version(options) >= (3, 11):
+                from MCP_Armor_Src.compat.python3 import require_python3
+                executable=require_python3(
+                    request['target_python'],
+                    getattr(options, 'python3', None),
+                    runtime_mode='bundled')
+                worker_root=root
+            else:
+                from MCP_Armor_Src.compat.bundled_runtime import require_bundled_runtime
+                runtime=require_bundled_runtime(request['target_python'])
+                executable=runtime['executable']
+                # Frozen host code is built for its own ABI. Workers import the
+                # shipped source archive instead of trying to load host .pyd files.
+                worker_root=runtime['worker_archive'] if frozen else root
             command=[executable,'-E','-s','-S','-c',bootstrap,worker_root,request_path]
         elif mode=='external':
-            if target_version(options)==(3,8):
+            version = target_version(options)
+            if version == (3, 8):
                 from MCP_Armor_Src.compat.python38 import require_python38
                 configured=getattr(args,'python38',None) or getattr(options,'python38',None)
                 executable=require_python38(configured,runtime_mode='external')
+            elif version >= (3, 11):
+                from MCP_Armor_Src.compat.python3 import require_python3
+                configured=getattr(args,'python3',None) or getattr(options,'python3',None)
+                executable=require_python3(target,configured,runtime_mode='external')
             else:
                 configured=getattr(args,'python27',None) or getattr(options,'python27',None)
                 executable=require_python27(configured,runtime_mode='external')
             command=[executable,'-E','-s','-S','-c',bootstrap,root,request_path]
         else:
             raise ValueError('unknown runtime mode: '+str(mode))
-        if target_version(options)==(3,8):env['MCPARMOR_PY38_WORKER']='1'
+        if mode == 'bundled' and target_version(options) == (3, 8):
+            env['MCPARMOR_PY38_WORKER'] = '1'
+        elif mode == 'bundled' and target_version(options) >= (3, 11):
+            env['MCPARMOR_PY3X_WORKER'] = '1'
         subprocess.check_call(command, cwd=root, env=env)
         if not os.path.exists(output):
             raise RuntimeError('target %s backend produced no output: %s' % (request['target_python'],output))

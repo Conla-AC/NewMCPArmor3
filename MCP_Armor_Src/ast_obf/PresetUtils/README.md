@@ -57,3 +57,10 @@ source.dead_code_preset：classic、branch、loop、exception、data、mixed、s
 语义替换新增4种缓存区间整数字面量改写（-5..256），以及 not 和 while 条件的单次真假协议变形。身份比较中的常量不改写；不对任意对象做算术代数替换。
 
 UI label: Dead code projection. Existing dead_code/dead_code_preset keys remain backward compatible.
+
+
+## Concrete template catalog (not mode presets)
+
+- `dead_code_templates.py`: 144 individually named templates, formed from 9 AST skeletons, 4 always-false guards, and 4 dead payload shapes. These names can be selected as template IDs; legacy labels are compatibility groupings.
+- `SemanticTransfer/semantic_templates.py`: 29 individually named recipes (13 integer, 5 boolean, 11 finite-float). The integer catalog includes zero/identity, bit-mask, shift, and multiply/divide shapes; finite-float candidates are admitted only when exact round-trip equality holds. Python 2 integer recipes are filtered when an intermediate would promote `int` to `long`.
+- UI mode presets remain a small set of convenience bundles; they do not replace or enumerate the concrete template IDs.

@@ -1,16 +1,32 @@
 # -*- coding: utf-8 -*-
 """Single-evaluation semantic rewrites; never use operator-algebra guesses."""
 import ast
+import math
+import sys
 from MCP_Armor_Src.ast_obf.traversal import FastNodeVisitor, FastNodeTransformer
 import fnmatch
 import random
 from MCP_Armor_Src.ast_obf.PresetUtils.registry import HOT_PATTERNS
+from MCP_Armor_Src.ast_obf.SemanticTransfer.semantic_templates import (
+    INTEGER_TEMPLATES,
+    build_float_template,
+    boolean_templates,
+    choose_templates,
+    float_template_specs,
+    integer_template,
+)
 
 
 class SemanticReplacer(FastNodeTransformer):
-    def __init__(self, ratio=50, limit=128, hot_patterns=HOT_PATTERNS):
+    def __init__(self, ratio=50, limit=128, hot_patterns=HOT_PATTERNS,
+                 integer_encrypt=True, boolean_encrypt=True,
+                 float_encrypt=True, templates=None):
         self.ratio, self.limit = ratio, limit
         self.hot_patterns = hot_patterns
+        self.integer_encrypt = bool(integer_encrypt)
+        self.boolean_encrypt = bool(boolean_encrypt)
+        self.float_encrypt = bool(float_encrypt)
+        self.templates = tuple(templates or ())
         self.count = 0
         self.identity_context = 0
 
@@ -59,28 +75,110 @@ class SemanticReplacer(FastNodeTransformer):
 
 
     def integer(self, node, value):
-        # Only exact int literals, not arbitrary arithmetic operands, bools,
-        # huge integers, or identity-comparison values.
-        if self.identity_context or type(value) is not int or not -5 <= value <= 256 or not self.eligible():
+        # Keep the rewrite within the original Python-2 int/long category and
+        # cap giant literals so semantic obfuscation cannot explode output.
+        try:
+            integer_types = (int, long)
+        except NameError:
+            integer_types = (int,)
+        if (not self.integer_encrypt or self.identity_context or
+                type(value) not in integer_types or
+                abs(value).bit_length() > 1024 or not self.eligible()):
             return node
+        try:
+            is_python2_int = (sys.version_info[0] < 3 and type(value) is int)
+            int_min = -sys.maxint - 1 if is_python2_int else None
+            int_max = sys.maxint if is_python2_int else None
+        except AttributeError:
+            is_python2_int = False
+            int_min = int_max = None
+
+        def keep_int_category(intermediate):
+            return (not is_python2_int or
+                    int_min <= intermediate <= int_max)
+
         salt = random.randint(1, 255)
-        mode = random.randrange(4)
-        if mode == 0:
-            result = ast.BinOp(left=ast.Num(n=value ^ salt), op=ast.BitXor(), right=ast.Num(n=salt))
-        elif mode == 1:
-            result = ast.BinOp(left=ast.Num(n=value + salt), op=ast.Sub(), right=ast.Num(n=salt))
-        elif mode == 2:
-            result = ast.UnaryOp(op=ast.Invert(), operand=ast.Num(n=~value))
-        else:
-            result = ast.BinOp(left=ast.Num(n=value - salt), op=ast.Add(), right=ast.Num(n=salt))
+        allowed = set(self.templates) if self.templates else None
+        names = [name for name in INTEGER_TEMPLATES
+                 if allowed is None or name in allowed]
+        random.shuffle(names)
+        for name in names:
+            intermediate = None
+            if name == 'integer_xor_mask':
+                intermediate = value ^ salt
+            elif name == 'integer_add_subtract':
+                intermediate = value + salt
+            elif name == 'integer_subtract_add':
+                intermediate = value - salt
+            elif name == 'integer_shift_round_trip':
+                intermediate = value << 1
+            elif name == 'integer_multiply_divide':
+                intermediate = value * salt
+            elif name == 'integer_double_invert':
+                intermediate = ~value
+            if (intermediate is not None and
+                    not keep_int_category(intermediate)):
+                continue
+            result = integer_template(value, salt, name)
+            if result is not None:
+                self.count += 1
+                return ast.copy_location(result, node)
+        return node
+
+    def boolean(self, node, value):
+        if (not self.boolean_encrypt or self.identity_context or
+                not self.eligible()):
+            return node
+        recipes = choose_templates(
+            boolean_templates(value), self.templates, 'boolean')
+        if not recipes:
+            return node
+        _template_name, result = random.choice(recipes)
         self.count += 1
         return ast.copy_location(result, node)
 
+    def floating(self, node, value):
+        if (not self.float_encrypt or self.identity_context or
+                type(value) is not float or value == 0.0 or
+                math.isnan(value) or math.isinf(value) or not self.eligible()):
+            return node
+        # Search a small bounded set of nearby representable deltas. Accept
+        # only a recipe proven equal by the host's IEEE-754 operation; the same
+        # binary64 semantics hold in the supported Python 2.7/3.x runtimes.
+        allowed = set(self.templates) if self.templates else None
+        specs = [spec for spec in float_template_specs(value)
+                 if allowed is None or spec[0] in allowed]
+        if not specs:
+            return node
+        self.count += 1
+        result = build_float_template(random.choice(specs))
+        return ast.copy_location(result, node)
+
     def visit_Num(self, node):
-        return self.integer(node, node.n)
+        value = node.n
+        if type(value) is bool:
+            return self.boolean(node, value)
+        if type(value) is float:
+            return self.floating(node, value)
+        return self.integer(node, value)
 
     def visit_Constant(self, node):
-        return self.integer(node, node.value)
+        value = node.value
+        if type(value) is bool:
+            return self.boolean(node, value)
+        if type(value) is float:
+            return self.floating(node, value)
+        if type(value) is int:
+            return self.integer(node, value)
+        return node
+
+    def visit_Name(self, node):
+        # Python 2.7 represents True/False as Name nodes rather than constants.
+        if (sys.version_info[0] < 3 and
+                isinstance(node.ctx, ast.Load) and
+                node.id in ('True', 'False')):
+            return self.boolean(node, node.id == 'True')
+        return node
 
     def visit_While(self, node):
         self.generic_visit(node)
@@ -101,9 +199,14 @@ class SemanticReplacer(FastNodeTransformer):
         return node
 
 
-def replace_semantics(tree, ratio=50, limit=128, hot_patterns=HOT_PATTERNS):
+def replace_semantics(tree, ratio=50, limit=128, hot_patterns=HOT_PATTERNS,
+                      integer_encrypt=True, boolean_encrypt=True,
+                      float_encrypt=True, templates=None):
     if ratio <= 0 or limit <= 0:
         return tree, 0
-    transformer = SemanticReplacer(ratio, limit, hot_patterns)
+    transformer = SemanticReplacer(
+        ratio, limit, hot_patterns, integer_encrypt, boolean_encrypt,
+        float_encrypt, templates)
     tree = transformer.visit(tree)
+    ast.fix_missing_locations(tree)
     return tree, transformer.count

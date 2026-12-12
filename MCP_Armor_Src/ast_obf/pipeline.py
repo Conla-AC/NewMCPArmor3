@@ -6,6 +6,9 @@ import ast
 import os
 import random
 import sys
+from MCP_Armor_Src.utils.python2_compat import (
+    python2_exec_to_call as _python2_exec_to_call,
+)
 from MCP_Armor_Src.ast_obf.PresetUtils.registry import normalize, HOT_PATTERNS
 from MCP_Armor_Src.ast_obf.StringTransfer.string_table import CipherStringTable
 from MCP_Armor_Src.ast_obf.SemanticTransfer.replacements import replace_semantics
@@ -67,6 +70,7 @@ from MCP_Armor_Src.ast_obf.FlowTransfer.scheduling import (
 )
 from MCP_Armor_Src.ast_obf.emitter import (
     render_source_tree,
+    render_native_source_tree,
 )
 
 from MCP_Armor_Src.ast_obf.VM.vm import (
@@ -94,6 +98,20 @@ from MCP_Armor_Src.ast_obf.FlowTransfer.flatten import ControlFlowFlattener
 def _read_source_text(path):
     data = read_file(path)
     return decode_source_bytes(data)
+
+
+def _parse_source_ast(source):
+    """Parse Python 3 source, retrying Python-2 exec statements on host 3.x."""
+    try:
+        return ast.parse(source)
+    except SyntaxError:
+        # Python 3.8 reports this legacy statement as a generic invalid-syntax
+        # error, while newer Python versions provide a specialized message.
+        # Retry only if a token-aware rewrite actually changed the source.
+        compatible = _python2_exec_to_call(source)
+        if compatible != source:
+            return ast.parse(compatible)
+        raise
 
 
 def make_function_name_restore_stmt(func_name, attr_name):
@@ -360,7 +378,7 @@ def build_source_tree(source, control_flow_flatten=False, control_flow_max_block
                       source_string_hash_limit=128,
                       source_string_hash_exclude=None, ast_advanced=None, source_vm_profile=None):
     advanced = normalize(ast_advanced or {})
-    tree = ast.parse(source)
+    tree = _parse_source_ast(source)
     source_string_xor_helpers = []
     source_string_hash_helpers = []
     smoke_baseline = source_ast_smoke_snapshot(tree)
@@ -421,7 +439,11 @@ def build_source_tree(source, control_flow_flatten=False, control_flow_max_block
     if advanced['semantic_replace']:
         tree, semantic_count = replace_semantics(
             tree, advanced['semantic_ratio'], advanced['semantic_limit'],
-            source_hot_patterns or HOT_PATTERNS)
+            source_hot_patterns or HOT_PATTERNS,
+            advanced['semantic_integer_encrypt'],
+            advanced['semantic_boolean_encrypt'],
+            advanced['semantic_float_encrypt'],
+            advanced['semantic_templates'])
         if semantic_count:
             source_ast_smoke_validate(tree, smoke_baseline, 'semantic-replace')
     if source_string_hash_compare:
@@ -578,10 +600,13 @@ def make_source_only_output(path, opts, source_linearize_calls=None, source_sche
                             source_reference_obf=None,
                             source_analysis=None,
                             source_flow_hardening=None,
-                            source_internal_predicates=None, ast_advanced=None):
+                            source_internal_predicates=None, ast_advanced=None,
+                            source_vm_profile=None, native_unparse=False):
     source = _read_source_text(path)
     if ast_advanced is None:
         ast_advanced = getattr(opts, 'ast_advanced', {})
+    if source_vm_profile is None:
+        source_vm_profile = getattr(opts, 'source_vm_profile', None)
     if source_linearize_calls is None:
         source_linearize_calls = opts.source_linearize_calls
     if source_schedule is None:
@@ -700,8 +725,9 @@ def make_source_only_output(path, opts, source_linearize_calls=None, source_sche
                              source_string_hash_exclude=getattr(
                                  opts, 'source_string_hash_exclude', []),
                              ast_advanced=ast_advanced,
-                             source_vm_profile=getattr(opts,'source_vm_profile',None))
-    rendered = render_source_tree(tree, source_parenthesis_noise)
+                             source_vm_profile=source_vm_profile)
+    renderer = render_native_source_tree if native_unparse else render_source_tree
+    rendered = renderer(tree, source_parenthesis_noise)
     if source_comment_noise:
         rendered = add_source_comment_noise(rendered, opts.source_comment_noise_count)
     return obfuscate_reserved_generated_identifiers(rendered)

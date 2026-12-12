@@ -435,13 +435,27 @@ def literal_value(node):
     return None
 
 
+def _parse_file_source(source, path, diagnostic_name):
+    """Parse source without letting a Unicode filesystem path break Python 2.
+
+    CPython 2.7's AST parser ASCII-encodes a Unicode ``filename`` argument.
+    Keep the real path for file I/O, but retry with an ASCII-only diagnostic
+    name when the parser rejects that path before parsing the source.
+    """
+    try:
+        return ast.parse(source, path)
+    except UnicodeEncodeError:
+        return ast.parse(source, diagnostic_name)
+
+
 def load_config_returns(root):
     result = {}
     path = os.path.join(root, 'config.py')
     if not os.path.isfile(path):
         return result
     try:
-        tree = ast.parse(read_file(path), path)
+        tree = _parse_file_source(
+            read_file(path), path, '<mcp-folder-fuser-config>')
     except Exception:
         return result
     for node in tree.body:
@@ -476,7 +490,8 @@ def infer_from_modmain(root, target_side='both'):
         raise SystemExit('error: cannot find modMain.py in %s' % root)
     source = read_file(path)
     config = load_config_returns(root)
-    tree = ast.parse(source, path)
+    tree = _parse_file_source(
+        source, path, '<mcp-folder-fuser-modmain>')
     mod_name = os.path.basename(os.path.abspath(root))
     version = '0.0.1'
     server_specs = []

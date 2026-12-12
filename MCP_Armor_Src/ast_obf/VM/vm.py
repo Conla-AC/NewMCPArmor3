@@ -525,6 +525,44 @@ class _ClosureLifter(object):
         return tree
 
     def _lift_function(self, node):
+        # A nested definition's defaults and decorators are evaluated in its
+        # enclosing scope, each time that definition executes. Hoisting such
+        # a child to module scope can both change evaluation timing and turn
+        # enclosing locals (for example ``lambda c=cid: ...``) into undefined
+        # module globals. Keep the whole parent scope native in that case.
+        nested = _NestedCollector()
+        for stmt in node.body:
+            nested.visit(stmt)
+        enclosing_names = _source_vm_enclosing_names(node)
+        for child in nested.items:
+            args = getattr(child, 'args', None)
+            definition_expressions = (
+                list(getattr(args, 'defaults', ()) or ()) +
+                [value for value in
+                 (getattr(args, 'kw_defaults', ()) or ())
+                 if value is not None])
+            captured_default_names = set()
+            for expression in definition_expressions:
+                for value in ast.walk(expression):
+                    if (isinstance(value, ast.Name) and
+                            isinstance(value.ctx, ast.Load) and
+                            value.id in enclosing_names):
+                        captured_default_names.add(value.id)
+            if captured_default_names:
+                node._mcp_source_vm_scope_fence = (
+                    'nested-default-captures-enclosing-local')
+                return
+            # Decorators and annotations are also evaluated at definition
+            # time. Conservatively retain their parent scope rather than
+            # changing evaluation order/namespace during hoisting.
+            if (getattr(child, 'decorator_list', ()) or
+                    getattr(child, 'returns', None) is not None or
+                    any(getattr(arg, 'annotation', None) is not None
+                        for arg in (list(getattr(args, 'args', ()) or ()) +
+                                    list(getattr(args, 'kwonlyargs', ()) or ())))):
+                node._mcp_source_vm_scope_fence = (
+                    'nested-definition-time-expression')
+                return
         # The Py2 box-lifter cannot represent Python3 nonlocal writes, full
         # signatures or definition-time annotation/default evaluation. Keep
         # these lexical scope trees intact; the VM reports a native fence and

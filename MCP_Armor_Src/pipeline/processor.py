@@ -32,6 +32,7 @@ from MCP_Armor_Src.ast_obf.FunctionTransfer.function_split import (
 )
 from MCP_Armor_Src.ast_obf.emitter import (
     render_source_tree,
+    render_native_source_tree,
 )
 
 from MCP_Armor_Src.bytecode_obf.CodeTransfer.code_objects import (
@@ -83,6 +84,7 @@ from MCP_Armor_Src.compat.target_backend import (
     run_target_job,
     target_worker_required,
 )
+from MCP_Armor_Src.compat.targets import target_version
 
 
 def opcode_excluded(rel, patterns):
@@ -468,12 +470,20 @@ def apply_resource_budget(options, source_size):
 
 
 def obfuscate_file(src, dst, opts, rel=None):
-    if getattr(opts,'target_python','2.7.18')=='3.8.x':
+    target = target_version(opts)
+    if target == (3, 8):
         if target_worker_required(opts):
             run_target_job('file',src,dst,opts,rel=rel)
         else:
             from MCP_Armor_Src.backends.py38.pipeline import obfuscate_file as obfuscate_py38
             obfuscate_py38(src,dst,opts,rel)
+        return
+    if target >= (3, 11):
+        if target_worker_required(opts):
+            run_target_job('file',src,dst,opts,rel=rel)
+        else:
+            from MCP_Armor_Src.backends.py3x.pipeline import obfuscate_file as obfuscate_py3x
+            obfuscate_py3x(src,dst,opts,rel)
         return
     hardening_reports = []
     source_data = read_file(src)
@@ -826,6 +836,12 @@ def fix_register_source(source, package_name, namespace):
     return source
 
 
+def _project_source_renderer(options):
+    if options is not None and target_version(options) >= (3, 11):
+        return render_native_source_tree
+    return render_source_tree
+
+
 def copy_or_fix(src, dst, args, opts=None):
     data = read_file(src)
     if isinstance(data, bytes):
@@ -837,7 +853,8 @@ def copy_or_fix(src, dst, args, opts=None):
             opts, 'source_project_analyses', {}).get(os.path.abspath(src))
         plan = getattr(analysis, 'module_rename_plan', None)
         if plan is not None:
-            data = rewrite_module_source(data, plan, render_source_tree)
+            data = rewrite_module_source(
+                data, plan, _project_source_renderer(opts))
     if os.path.basename(dst).lower().endswith('.py'):
         data = add_mcp_shiled_header(data, args.header_mode,
                                      getattr(opts, 'output_date', None))
@@ -880,7 +897,8 @@ def ensure_excluded_sources(src_root, dst_root, args, opts,
                     data = data.decode('utf-8-sig', 'replace')
                 plan = module_project.plan_for(os.path.abspath(src))
                 if plan is not None:
-                    data = rewrite_module_source(data, plan, render_source_tree)
+                    data = rewrite_module_source(
+                        data, plan, _project_source_renderer(opts))
                 write_file(dst, add_mcp_shiled_header(
                     data, args.header_mode,
                     getattr(opts, 'output_date', None)))
@@ -930,7 +948,7 @@ def ensure_renamed_outputs(src_root, dst_root, args, opts, module_project):
                 plan = module_project.plan_for(os.path.abspath(src))
                 if plan is not None:
                     data = rewrite_module_source(data, plan,
-                                                 render_source_tree)
+                                                 _project_source_renderer(opts))
                 write_file(dst, add_mcp_shiled_header(
                     data, args.header_mode,
                     getattr(opts, 'output_date', None)))
@@ -940,6 +958,52 @@ def ensure_renamed_outputs(src_root, dst_root, args, opts, module_project):
     if restored and getattr(opts, 'debug', False):
         print('[DEBUG] Restored missing renamed modules=%d' % restored)
     return restored
+
+
+def prune_empty_renamed_source_dirs(dst_root, module_project):
+    """Remove empty stale package directories left by a prior folder build.
+
+    Folder renaming writes each package beneath its generated path.  When the
+    output is intentionally reused (``clean_output`` is false), old source
+    directory names can remain as empty shells from an earlier build.  Only
+    paths that this rename plan actually relocates are considered, and a path
+    is removed only when its complete tree contains directories but no files
+    or symlinks.  Non-empty output is never deleted.
+    """
+    if module_project is None:
+        return []
+    removed = []
+    source_dirs = sorted(
+        module_project.directory_map,
+        key=lambda item: (item.count('/'), item), reverse=True)
+    for relative in source_dirs:
+        target = os.path.join(dst_root, relative.replace('/', os.sep))
+        if not os.path.isdir(target) or os.path.islink(target):
+            continue
+        directories = []
+        walk_errors = []
+        for current, dirs, files in os.walk(
+                target, topdown=True,
+                onerror=lambda error: walk_errors.append(error)):
+            if files or any(os.path.islink(os.path.join(current, name))
+                            for name in dirs):
+                directories = []
+                break
+            directories.extend(os.path.join(current, name) for name in dirs)
+        if walk_errors or not os.path.isdir(target):
+            continue
+        try:
+            for directory in sorted(
+                    directories,
+                    key=lambda item: item.count(os.sep), reverse=True):
+                os.rmdir(directory)
+            os.rmdir(target)
+            removed.append(relative)
+        except OSError:
+            # If another process added data or kept a handle open, preserve
+            # what remains instead of broadening cleanup into a recursive delete.
+            continue
+    return removed
 
 
 def write_rename_mapping_report(dst_root, module_project, global_project=None):
@@ -1068,7 +1132,7 @@ def process_folder(src_root, dst_root, args, opts):
             getattr(args, 'obfuscate_modmain', False) or
             getattr(args, 'obfuscate_init', False))
     if (opts is not None and target_worker_required(opts) and
-            (getattr(opts,'target_python','2.7.18')=='3.8.x' or
+            (target_version(opts)!=(2,7) or
              getattr(opts, 'emit_pyc', False) or
              not getattr(opts, 'no_bytecode_obf', False) or
              getattr(opts, 'source_global_rename', False) or
@@ -1087,6 +1151,11 @@ def process_folder(src_root, dst_root, args, opts):
                                 worker_module_project)
         ensure_renamed_outputs(src_root, dst_root, args, opts,
                                worker_module_project)
+        removed_dirs = prune_empty_renamed_source_dirs(
+            dst_root, worker_module_project)
+        if removed_dirs and getattr(opts, 'debug', False):
+            print('[DEBUG] Removed stale empty source package dirs=%d' %
+                  len(removed_dirs))
         if getattr(opts, 'source_module_rename', False):
             # The Python 2 target worker performs its own audit, then the
             # Python 3 controller independently reopens the final files.  This
@@ -1234,8 +1303,13 @@ def process_folder(src_root, dst_root, args, opts):
             src = os.path.join(root, name)
             rel = relpath(src, src_root)
             is_py = name.lower().endswith('.py')
+            # Package-folder Rename also relocates sibling assets/resources,
+            # not just Python modules.  Otherwise the emitted package moves
+            # to its compact name while json/text/resource files stay under
+            # the old directory, leaving an empty-looking source folder and
+            # breaking runtime-relative resource lookups.
             output_rel = (module_project.output_rel(rel)
-                          if is_py and module_project is not None else rel)
+                          if module_project is not None else rel)
             dst = os.path.join(dst_root, output_rel.replace('/', os.sep))
             side = detect_side(rel)
             if is_py and should_include(rel, includes, excludes) and side_selected(side, args.target_side):
@@ -1254,6 +1328,10 @@ def process_folder(src_root, dst_root, args, opts):
                     counts['copied'] += 1
     ensure_excluded_sources(src_root, dst_root, args, opts, module_project)
     ensure_renamed_outputs(src_root, dst_root, args, opts, module_project)
+    removed_dirs = prune_empty_renamed_source_dirs(dst_root, module_project)
+    if removed_dirs and getattr(opts, 'debug', False):
+        print('[DEBUG] Removed stale empty source package dirs=%d' %
+              len(removed_dirs))
     if module_project is not None:
         try:
             audit = audit_module_links(

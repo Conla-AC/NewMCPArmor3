@@ -4,7 +4,14 @@ import platform
 import sys
 
 DEFAULT_TARGET = '2.7.18'
-TARGETS = ('2.7.18', '3.8.x')
+TARGETS = ('2.7.18', '3.8.x', '3.11.x', '3.12.x', '3.13.x')
+TARGET_VERSIONS = {
+    '2.7.18': (2, 7),
+    '3.8.x': (3, 8),
+    '3.11.x': (3, 11),
+    '3.12.x': (3, 12),
+    '3.13.x': (3, 13),
+}
 
 
 def normalize_target(value=None):
@@ -13,6 +20,12 @@ def normalize_target(value=None):
         return DEFAULT_TARGET
     if text in ('3.8', '3.8.x', 'py38'):
         return '3.8.x'
+    for family in ('3.11', '3.12', '3.13'):
+        if text in (family, family + '.x', 'py' + family.replace('.', '')):
+            return family + '.x'
+        # Patch-specific requests belong to the same minor-version ABI family.
+        if text.startswith(family + '.') and text[len(family) + 1:].isdigit():
+            return family + '.x'
     # Patch-specific requests belong to the same 3.8 bytecode ABI family.
     if text.startswith('3.8.') and text[4:].isdigit():
         return '3.8.x'
@@ -21,7 +34,7 @@ def normalize_target(value=None):
 
 def target_version(options=None):
     name = getattr(options, 'target_python', options if isinstance(options, str) else None)
-    return (3, 8) if normalize_target(name) == '3.8.x' else (2, 7)
+    return TARGET_VERSIONS[normalize_target(name)]
 
 
 def matches_running_target(options=None):
@@ -31,6 +44,8 @@ def matches_running_target(options=None):
 
 def require_running_target(options=None):
     if not matches_running_target(options):
+        target = (options if isinstance(options, str) else
+                  getattr(options, 'target_python', None))
         raise RuntimeError('target %s requires its own CPython worker; running %s %s' %
-                           (normalize_target(getattr(options, 'target_python', None)),
+                           (normalize_target(target),
                             platform.python_implementation(), sys.version.split()[0]))

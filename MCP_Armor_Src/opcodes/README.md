@@ -1,4 +1,4 @@
-# OPMCP v1
+# OPMCP v1/v2/v3
 
 `.opmcp` 是数据包，不包含可执行 Python。默认替换目标为网易 Python 2.7 V1。
 
@@ -11,7 +11,7 @@
 | 偏移 | 长度 | 内容 |
 |---:|---:|---|
 | 0 | 5 | ASCII `OPMCP` |
-| 5 | 1 | 版本 1 |
+| 5 | 1 | Schema version 1/2/3 (Python 2.7, 3.8 and 3.11+) |
 | 6 | 16 | 随机 salt |
 | 22 | 4 | 原始 JSON 字节数，大端 |
 | 26 | 32 | 原始 JSON 的 SHA-256 |
@@ -37,3 +37,19 @@ python -m MCP_Armor_Src INPUT -o OUTPUT --opcode-runtime std --opcode-file opcod
 Easy UI 的“其他设置”可选择包，自动切换相应目标；空路径使用内置映射。
 原生运行必须选择 STD；网易映射输出不能直接交给 CPython 执行。
 `--no-opcode-replacement` 可显式关闭替换。包只在配置解析时加载一次，验证后的文档传给目标 worker。
+
+
+## CPython 3.11+ OPMCP v3
+
+Schema v3 is a data-only opcode alias map for one exact CPython minor (`3.11`, `3.12`, or `3.13`). It contains the interpreter magic number, cache tag, opcode table digest, `HAVE_ARGUMENT`, wordcode width and each opcode's inline-cache count. Mappings are bijective and only exchange canonical opcodes with the same argument/cache shape; `CACHE`, `EXTENDED_ARG`, and tracing-only `INSTRUMENTED_*` overlay opcodes are excluded. At build time the native py3x backend records each changed opcode offset, expected stored byte, and original byte in the encrypted marshal payload. The generated loader validates each fixup and restores original opcode bytes before execution. This is not a custom VM and a package from another minor is rejected.
+
+Generate a package with the matching CPython runtime:
+
+```text
+py -3.11 -m MCP_Armor_Src.opcodes --export-dir opcode_file --python 3.11
+py -3.12 -m MCP_Armor_Src.opcodes --export-dir opcode_file --python 3.12
+py -3.13 -m MCP_Armor_Src.opcodes --export-dir opcode_file --python 3.13
+python -m MCP_Armor_Src --target-python 3.12.x --opcode-file opcode_file/cpython312_std.opmcp INPUT -o OUTPUT
+```
+
+The 3.11 package must be generated under CPython 3.11 itself. The container's XOR/zlib/Base64 envelope detects accidental corruption but is obfuscation, not authentication.

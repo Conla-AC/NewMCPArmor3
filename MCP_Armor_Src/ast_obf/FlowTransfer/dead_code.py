@@ -5,15 +5,52 @@ import fnmatch
 import random
 from MCP_Armor_Src.ast_obf.PresetUtils.registry import HOT_PATTERNS
 from MCP_Armor_Src.ast_obf.PresetUtils.dead_presets import DEAD_PRESETS
+from MCP_Armor_Src.ast_obf.PresetUtils.dead_code_templates import (
+    DEAD_CODE_TEMPLATES,
+    DEAD_CODE_TEMPLATE_NAMES,
+)
 
 
-def make_island(width, shape):
+def make_island(width, template):
     seed = random.randint(4096, 0x3fffffff)
-    false_test = '((%d ^ %d) != 0)' % (seed, seed)
+    if isinstance(template, int):
+        # Backward-compatibility for callers that stored shape indexes.
+        requested_shape = max(0, min(8, template))
+        template = next(name for name in DEAD_CODE_TEMPLATE_NAMES
+                        if DEAD_CODE_TEMPLATES[name]['shape'] == requested_shape)
+    spec = DEAD_CODE_TEMPLATES.get(template)
+    if spec is None:
+        raise ValueError('unknown dead-code template: %s' % template)
+    guard_type = spec['guard']
+    if guard_type == 'xor_zero':
+        false_test = '((%d ^ %d) != 0)' % (seed, seed)
+    elif guard_type == 'mod_one':
+        false_test = '((%d %% %d) == 1)' % (seed, seed)
+    elif guard_type == 'self_less':
+        false_test = '(%d < %d)' % (seed, seed)
+    else:
+        # A zero mask is always zero. Comparing it with zero via != used to
+        # make the supposedly dead body execute and raise its deliberate
+        # division-by-zero payload on every run.
+        false_test = '((%d & 0) != 0)' % seed
     # A faulting expression is never executed and cannot be constant-folded
     # into an empty statement by the compiler. No imports or bound names.
-    rows = ['(%d ^ %d, %d // (%d - %d), (%d,))' %
-            (seed, i, seed, i, i, seed) for i in range(width)]
+    rows = []
+    for i in range(width):
+        if spec['payload'] == 'tuple_fault':
+            row = '(%d ^ %d, %d // (%d - %d), (%d,))' % (
+                seed, i, seed, i, i, seed)
+        elif spec['payload'] == 'list_fault':
+            row = '[%d | %d, %d // (%d - %d)]' % (
+                seed, i, seed, i, i)
+        elif spec['payload'] == 'dict_fault':
+            row = '{%d: (%d, %d // (%d - %d))}' % (
+                i, seed, seed, i, i)
+        else:
+            row = '((%d + %d) * (%d - %d), %d // (%d - %d))' % (
+                seed, i, seed, i, seed, i, i)
+        rows.append(row)
+    shape = spec['shape']
     if shape == 0:
         source = 'if %s:\n%s\n' % (false_test, '\n'.join('    '+row for row in rows))
     elif shape == 1:
@@ -57,8 +94,10 @@ class DeadCodeInjector(ast.NodeTransformer):
         for _ in range(self.blocks):
             if self.exhausted or self.remaining <= 0:
                 break
-            shape = self.shapes[self.count % len(self.shapes)] if self.preset == 'storm' else random.choice(self.shapes)
-            node = make_island(self.width, shape)
+            template = (self.shapes[self.count % len(self.shapes)]
+                        if self.preset == 'storm' else
+                        random.choice(self.shapes))
+            node = make_island(self.width, template)
             size = sum(1 for _ in ast.walk(node))
             if size > self.remaining:
                 self.exhausted = True

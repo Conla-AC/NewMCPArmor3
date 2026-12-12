@@ -11,7 +11,18 @@ from __future__ import print_function
 import ast
 import hashlib
 import os
+import sys
 import textwrap
+
+
+def _ast_parse(text, filename):
+    """Parse source with a Python-2-safe diagnostic filename fallback."""
+    try:
+        return ast.parse(text, filename)
+    except UnicodeEncodeError:
+        # CPython 2.7's parser ASCII-encodes filename.  Keep the Unicode path
+        # for file I/O, but it is only diagnostic metadata here.
+        return ast.parse(text, '<mcp-function-split>')
 
 
 def _parse_text(text, filename):
@@ -23,7 +34,7 @@ def _parse_text(text, filename):
     header line before the AST parse on legacy interpreters.
     """
     try:
-        return ast.parse(text, filename)
+        return _ast_parse(text, filename)
     except SyntaxError as error:
         if not isinstance(text, unicode):
             raise
@@ -34,11 +45,13 @@ def _parse_text(text, filename):
                 lines = lines[1:]
             elif len(lines) > 1 and 'coding' in lines[1]:
                 lines = [lines[0]] + lines[2:]
-            return ast.parse(u''.join(lines), filename)
+            return _ast_parse(u''.join(lines), filename)
         raise
 
 
-def _end_lineno(node):
+def _end_lineno(node, analysis=None):
+    if analysis is not None and id(node) in analysis:
+        return analysis[id(node)][0]
     end = int(getattr(node, 'lineno', 1) or 1)
     explicit = getattr(node, 'end_lineno', None)
     if explicit:
@@ -48,16 +61,33 @@ def _end_lineno(node):
     return end
 
 
-def _has_nested_code(node):
+_NESTED_CODE_NODES = (ast.FunctionDef, ast.ClassDef, ast.Lambda, ast.Yield)
+
+
+def _analyze_split_candidate(node):
+    """Find nested-code use and fallback end line in one candidate walk."""
+    end = int(getattr(node, 'lineno', 1) or 1)
     for child in ast.walk(node):
         if child is node:
             continue
-        if isinstance(child, (ast.FunctionDef, ast.ClassDef, ast.Lambda, ast.Yield)):
+        if isinstance(child, _NESTED_CODE_NODES):
+            # Nested code makes the candidate ineligible; its full span is
+            # never consumed, so retain the legacy early-exit behavior.
+            return end, True
+        end = max(end, int(getattr(child, 'lineno', end) or end))
+    return end, False
+
+
+def _has_nested_code(node, analysis=None):
+    if analysis is not None:
+        return analysis[id(node)][1]
+    for child in ast.walk(node):
+        if child is not node and isinstance(child, _NESTED_CODE_NODES):
             return True
     return False
 
 
-def _eligible(node):
+def _eligible_shape(node):
     # Special methods are part of Python's class protocol.  Moving a
     # ``__init__``/``__iter__``/descriptor hook to a sibling module changes
     # the class construction order and, with module renaming enabled, can
@@ -74,7 +104,12 @@ def _eligible(node):
         return False
     if getattr(node, 'decorator_list', None) or getattr(node, 'returns', None):
         return False
-    return not _has_nested_code(node)
+    return True
+
+
+def _eligible(node, analysis=None):
+    return (_eligible_shape(node) and
+            not _has_nested_code(node, analysis))
 
 
 def _module_import(module_name, function_name, package, ordinal):
@@ -123,20 +158,41 @@ def _split_file(path):
         return 0
     lines = text.splitlines(True)
     candidates = []
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and _eligible(node):
-            candidates.append((node, None))
-        elif isinstance(node, ast.ClassDef):
-            for child in node.body:
-                if isinstance(child, ast.FunctionDef) and _eligible(child):
-                    candidates.append((child, node.name))
+    if sys.version_info[0] < 3:
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and _eligible_shape(node):
+                candidates.append((node, None))
+            elif isinstance(node, ast.ClassDef):
+                for child in node.body:
+                    if (isinstance(child, ast.FunctionDef) and
+                            _eligible_shape(child)):
+                        candidates.append((child, node.name))
+    else:
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and _eligible(node):
+                candidates.append((node, None))
+            elif isinstance(node, ast.ClassDef):
+                for child in node.body:
+                    if isinstance(child, ast.FunctionDef) and _eligible(child):
+                        candidates.append((child, node.name))
+    if not candidates:
+        return 0
+    candidate_analysis = None
+    if sys.version_info[0] < 3:
+        # Python 2.7 lacks end_lineno. Fuse the fallback span scan with the
+        # nested-code audit instead of ast.walk-ing each accepted function twice.
+        candidate_analysis = {}
+        for node, _class_name in candidates:
+            candidate_analysis[id(node)] = _analyze_split_candidate(node)
+        candidates = [(node, class_name) for node, class_name in candidates
+                      if not candidate_analysis[id(node)][1]]
     if not candidates:
         return 0
     package = os.path.isfile(os.path.join(os.path.dirname(path), '__init__.py'))
     digest = hashlib.sha1(os.path.abspath(path).encode('utf-8')).hexdigest()[:8]
     inserts, replacements, generated, refreshes = [], {}, [], []
     for ordinal, (node, class_name) in enumerate(candidates):
-        start, end = int(node.lineno) - 1, _end_lineno(node)
+        start, end = int(node.lineno) - 1, _end_lineno(node, candidate_analysis)
         block = ''.join(lines[start:end])
         if class_name:
             # ``textwrap.dedent`` treats a CR left on whitespace-only CRLF
@@ -187,7 +243,8 @@ def _split_file(path):
         is_doc = (position == 0 and isinstance(top, ast.Expr) and
                   isinstance(getattr(top, 'value', None), ast.Str))
         if is_doc or isinstance(top, (ast.Import, ast.ImportFrom)):
-            insert_line = max(insert_line, _end_lineno(top))
+            insert_line = max(insert_line,
+                              _end_lineno(top, candidate_analysis))
             continue
         break
     insert_at = min(len(output), insert_line)

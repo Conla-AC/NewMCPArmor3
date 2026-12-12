@@ -320,3 +320,18 @@ def render_source_tree(tree, parenthesis_noise=False):
         from MCP_Armor_Src.backends.py38.source import render_source
         return render_source(tree,parenthesis_noise)
     return SourceEmitter(parenthesis_noise).emit(tree)
+
+
+def render_native_source_tree(tree, parenthesis_noise=False):
+    """Render a modern-Python AST with that interpreter's complete grammar.
+
+    The shared emitter intentionally produces Python-2-compatible syntax.
+    CPython 3.11+ needs its native unparser for match/case, exception groups,
+    type aliases, generic parameters and future AST statements; unsupported
+    modern constructs must never be silently omitted from obfuscated output.
+    Parenthesis noise is not applied in this renderer.
+    """
+    unparse = getattr(ast, 'unparse', None)
+    if unparse is None:
+        raise RuntimeError('native AST unparser is unavailable')
+    return unparse(tree) + '\n'

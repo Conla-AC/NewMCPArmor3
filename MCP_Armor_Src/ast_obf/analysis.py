@@ -18,7 +18,10 @@ class SourceFunctionInfo(object):
         self.name = name
         self.qualname = qualname
         self.class_name = class_name
-        self.node_count = sum(1 for _ in ast.walk(node))
+        # The root was visited before this info object was created. The
+        # definition collector increments this and active parents as the
+        # remaining nodes are visited, avoiding one full ast.walk per def.
+        self.node_count = 1
         self.decorators = len(getattr(node, 'decorator_list', ()) or ())
         self.defaults = len(getattr(node.args, 'defaults', ()) or ())
         self.vararg = bool(getattr(node.args, 'vararg', None))
@@ -129,6 +132,16 @@ class _DefinitionCollector(ast.NodeVisitor):
         self.result = result
         self.classes = []
         self.functions = []
+        self.function_infos = []
+
+    def visit(self, node):
+        # Count each AST occurrence for all containing functions. This has the
+        # same inclusive-subtree semantics as ast.walk(node), including nested
+        # defs, decorators, defaults and class bodies, but does the tree walk
+        # only once rather than restarting it at every function definition.
+        for info in self.function_infos:
+            info.node_count += 1
+        return ast.NodeVisitor.visit(self, node)
 
     def visit_ClassDef(self, node):
         self.classes.append(node.name)
@@ -146,7 +159,9 @@ class _DefinitionCollector(ast.NodeVisitor):
         elif not class_name and not self.functions:
             self.result.module_functions[node.name] = info
         self.functions.append(node.name)
+        self.function_infos.append(info)
         self.generic_visit(node)
+        self.function_infos.pop()
         self.functions.pop()
 
 

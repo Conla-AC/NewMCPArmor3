@@ -16,13 +16,34 @@ def merge_options(args):
     args = expand_args(args)
     from MCP_Armor_Src.compat.targets import normalize_target
     selected_target=normalize_target(getattr(args,'target_python',None))
+    native_adapters=[]
     if selected_target=='3.8.x':
         provided=getattr(args,'_provided_options',set())
         if args.opcode_runtime=='mcs' and 'opcode_runtime' in provided:
             raise ValueError('NetEase 2.7 opcode map cannot target CPython 3.8; select opcode_runtime: std')
         args.opcode_runtime='std'
+    elif selected_target in ('3.11.x', '3.12.x', '3.13.x'):
+        provided=getattr(args,'_provided_options',set())
+        if args.opcode_runtime=='mcs' and 'opcode_runtime' in provided:
+            raise ValueError('NetEase 2.7 opcode maps cannot target CPython %s' % selected_target)
+        if getattr(args,'runtime_opcode_layer',False) and 'runtime_opcode_layer' in provided:
+            raise ValueError('runtime opcode remapping is not available for CPython %s' % selected_target)
+        if args.loader_mode in ('netease-func', 'function'):
+            if 'loader_mode' in provided:
+                raise ValueError('selected function loader is not available for CPython %s; use the native marshal loader' % selected_target)
+            args.loader_mode='cpickle'
+        args.opcode_runtime='std'
+        if (getattr(args,'opcode_replacement',False) and
+                args.opcode_runtime=='std' and
+                not bool(getattr(args, 'no_bytecode_obf', False))):
+            native_adapters.append('opcode_replacement=>constant_pool_shuffle')
+        args.opcode_replacement=False
+        args.runtime_opcode_layer=False
+        args.per_code_runtime_opcode=False
     from MCP_Armor_Src.bytecode_obf.PresetUtils.registry import from_args
     bytecode_hardening = from_args(args)
+    if native_adapters:
+        bytecode_hardening['shuffle']=True
     # The UI's lightweight YAML writer may serialize an unset preset as
     # ``None`` (capitalized) while the CLI parser uses ``none``.  Normalize
     # both forms before indexing the preset table so a saved run_config.yml
@@ -42,7 +63,9 @@ def merge_options(args):
     if opts.runtime_mode not in ('bundled','external'):raise ValueError('unknown runtime mode')
     opts.target_python=selected_target
     opts.python38=getattr(args,'python38',None)
+    opts.python3=getattr(args,'python3',None)
     opts.bytecode_hardening = bytecode_hardening
+    opts._py3x_adapted_options = tuple(native_adapters)
     opts.bytecode_preset = getattr(args, 'bytecode_preset', 'none')
     opts.ast_advanced = args.ast_advanced
     opts.ast_preset = getattr(args, 'ast_preset', 'none')
@@ -52,7 +75,13 @@ def merge_options(args):
         from MCP_Armor_Src.opcodes.package import load_package, mapping_from_document
         opts.opcode_document = load_package(opts.opcode_file)
         mapping_from_document(opts.opcode_document, args.opcode_runtime)
-        expected_python='3.8' if selected_target=='3.8.x' else '2.7'
+        if selected_target in ('3.11.x', '3.12.x', '3.13.x'):
+            expected_python = selected_target.replace('.x', '')
+            if opts.opcode_document.get('version') != 3:
+                raise ValueError('CPython %s requires an OPMCP v3 package' %
+                                 expected_python)
+        else:
+            expected_python = '3.8' if selected_target == '3.8.x' else '2.7'
         if opts.opcode_document['python']!=expected_python:
             raise ValueError('opcode package Python ABI mismatch: %s != %s' % (opts.opcode_document['python'],expected_python))
     for name, value in list(preset.items()):
@@ -458,4 +487,13 @@ def merge_options(args):
         opts.loader_mode = 'function'
     if opts.inner_opcode_tunnel and opts.loader_mode not in ('netease-func', 'function'):
         opts.loader_mode = 'marshal'
+    if selected_target in ('3.11.x', '3.12.x', '3.13.x'):
+        # The 2.7 presets select the NetEase/function loader as a side effect
+        # of compact-cpickle normalization. Modern targets always use the
+        # minor-version-native marshal carrier in backends.py3x.
+        opts.loader_mode = 'cpickle'
+        opts.opcode_replacement = False
+        opts.runtime_opcode_layer = False
+        opts.per_code_runtime_opcode = False
+        opts.inner_opcode_tunnel = False
     return opts

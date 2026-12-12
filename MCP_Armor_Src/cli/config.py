@@ -289,7 +289,7 @@ def collect_provided_options(argv):
         '--filename-mode': 'filename_mode', '--include': 'include', '--exclude': 'exclude',
         '--obfuscate-modmain': 'obfuscate_modmain', '--target-side': 'target_side',
         '--clean-output': 'clean_output', '--copy-pyc': 'copy_pyc', '--deploy-target': 'deploy_target', '--fix-netease-register': 'fix_netease_register',
-        '--runtime-mode': 'runtime_mode', '--target-python': 'target_python', '--python38': 'python38', '--python27': 'python27',
+        '--runtime-mode': 'runtime_mode', '--target-python': 'target_python', '--python38': 'python38', '--python3': 'python3', '--python27': 'python27',
         '--package-name': 'package_name', '--namespace': 'namespace', '--inner-opcode-tunnel': 'inner_opcode_tunnel',
         '--opcode-runtime': 'opcode_runtime', '--mcs-opmap-version': 'mcs_opmap_version',
     }
@@ -326,7 +326,7 @@ def apply_config(args, config):
     flat = flatten_config(config or {})
     aliases = {
         'input': 'input', 'output': 'output', 'folder': 'folder', 'obfuscate_init': 'obfuscate_init', 'project_obfuscate_init': 'obfuscate_init', 'emit_pyc': 'emit_pyc', 'preset': 'preset', 'resource_profile': 'resource_profile',
-        'runtime_mode': 'runtime_mode', 'runtime_runtime_mode': 'runtime_mode', 'target_python': 'target_python', 'runtime_target_python': 'target_python', 'python38': 'python38', 'runtime_python38': 'python38', 'python27': 'python27', 'runtime_python27': 'python27',
+        'runtime_mode': 'runtime_mode', 'runtime_runtime_mode': 'runtime_mode', 'target_python': 'target_python', 'runtime_target_python': 'target_python', 'python38': 'python38', 'runtime_python38': 'python38', 'python3': 'python3', 'runtime_python3': 'python3', 'python27': 'python27', 'runtime_python27': 'python27',
         'static_check': 'static_check',
         'static_check_enabled': 'static_check',
         'netease_profile': 'netease_profile', 'profile': 'netease_profile',

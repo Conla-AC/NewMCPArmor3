@@ -88,7 +88,7 @@ DEFAULT_NAMESPACE = 'Script_NeteaseMod'
 DEFAULT_PACKAGE = 'NeteaseMod'
 
 
-DEFAULT_TAUNT_TEXT = 'ShitArmor_DEOBF'
+DEFAULT_TAUNT_TEXT = 'MCPArmor_Plus'
 
 
 CODE_TUPLE_MAGIC = '\xa0\x85\xab\x93'
